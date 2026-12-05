@@ -93,7 +93,8 @@ bool isValidLabel(const String& label) {
          label == "Heat_Stress" ||
          label == "Water_Stress" ||
          label == "Low_Light" ||
-         label == "Multiple_Stress";
+         label == "Multiple_Stress" ||
+         label == "Test";
 }
 
 void appendRowToFlash(const String& csvRow) {
@@ -214,7 +215,7 @@ void handleSerialCommand() {
       Serial.println(currentTrialId);
       beep(40);
     }
-  } else if (cmd.startsWith("LABEL:")) {
+  } else if (cmd.substring(0, 6).equalsIgnoreCase("LABEL:")) {
     String val = cmd.substring(6);
     val.trim();
     if (isValidLabel(val)) {
@@ -224,7 +225,7 @@ void handleSerialCommand() {
       Serial.println(currentLabel);
       beep(40);
     } else {
-      Serial.println(F("# Invalid label. Allowed: Optimal, Heat_Stress, Water_Stress, Low_Light, Multiple_Stress"));
+      Serial.println(F("# Invalid label. Allowed: Optimal, Heat_Stress, Water_Stress, Low_Light, Multiple_Stress, Test"));
       beep(150);
     }
   } else if (cmd.startsWith("INTERVAL:")) {

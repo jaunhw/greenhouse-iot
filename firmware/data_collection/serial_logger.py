@@ -11,6 +11,10 @@ START, STATUS) directly in this terminal while in live mode.
 Usage:
     python firmware/data_collection/serial_logger.py --port COM3
     python firmware/data_collection/serial_logger.py --port COM3 --dump --clear-after-dump
+
+If COM3 fails with "Access is denied" (Arduino IDE Serial Monitor locking the port):
+    taskkill /F /IM serial-monitor.exe
+    python serial_logger.py --port COM3
 """
 
 from __future__ import annotations
@@ -48,6 +52,7 @@ VALID_LABELS = {
     "Water_Stress",
     "Low_Light",
     "Multiple_Stress",
+    "Test"
 }
 
 
