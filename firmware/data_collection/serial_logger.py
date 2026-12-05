@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import queue
 import sys
 import threading
 import time
@@ -137,9 +138,9 @@ def parse_csv_row(
 
 
 def command_input_loop(
-    ser: serial.Serial, stop_event: threading.Event
+    cmd_queue: queue.Queue[str], stop_event: threading.Event
 ) -> None:
-    """Forward terminal commands to the ESP32 over Serial."""
+    """Queue terminal commands to be sent to the ESP32 on the serial thread."""
     while not stop_event.is_set():
         try:
             cmd = sys.stdin.readline()
@@ -153,13 +154,7 @@ def command_input_loop(
         if cmd_clean.lower() in {"quit", "exit"}:
             stop_event.set()
             break
-        try:
-            ser.write((cmd_clean + "\n").encode("utf-8"))
-            ser.flush()
-        except serial.SerialException as exc:
-            print(f"[ERROR] Failed to send command to ESP32: {exc}")
-            stop_event.set()
-            break
+        cmd_queue.put(cmd_clean)
 
 
 def run_logger(
@@ -182,17 +177,32 @@ def run_logger(
         print("Mode: OFFLINE FLASH DUMP (will request LittleFS log and exit)\n")
     else:
         print(
-            "Type ESP32 commands anytime (TRIAL:..., LABEL:..., DUMP, CLEAR, "
-            "PAUSE, START, STATUS) or 'quit' / Ctrl+C to stop.\n"
+            "Mode: LIVE LOGGING (starts PAUSED - nothing is written to CSV until you type START)\n"
+            "Set trial/label first (e.g., TRIAL:3, label:Test, STATUS), then type START to log.\n"
+            "Type PAUSE to pause again, or 'quit' / Ctrl+C to stop.\n"
         )
 
     rows_saved = 0
     in_dump = False
+    logging_active = dump_only
     stop_event = threading.Event()
+    cmd_queue: queue.Queue[str] = queue.Queue()
+    csv_file = None
+    writer = None
 
-    with serial.Serial(port, baudrate=baud, timeout=1.0) as ser:
+    def ensure_csv_writer() -> csv.writer:
+        nonlocal csv_file, writer
+        if writer is None:
+            csv_file = output_path.open(mode, newline="", encoding="utf-8")
+            writer = csv.writer(csv_file)
+            if write_header:
+                writer.writerow(CSV_HEADER)
+                csv_file.flush()
+        return writer
+
+    with serial.Serial(port, baudrate=baud, timeout=0.25) as ser:
         # Allow ESP32 to finish booting if opening Serial triggers a reset
-        time.sleep(2.2 if dump_only else 0.5)
+        time.sleep(2.2)
 
         if dump_only:
             ser.reset_input_buffer()
@@ -202,79 +212,102 @@ def run_logger(
             ser.write(b"DUMP\n")
             ser.flush()
         else:
+            ser.write(b"PAUSE\n")
+            ser.flush()
             input_thread = threading.Thread(
                 target=command_input_loop,
-                args=(ser, stop_event),
+                args=(cmd_queue, stop_event),
                 daemon=True,
             )
             input_thread.start()
 
-        with output_path.open(mode, newline="", encoding="utf-8") as csv_file:
-            writer = csv.writer(csv_file)
-            if write_header:
-                writer.writerow(CSV_HEADER)
-                csv_file.flush()
+        dump_idle_polls = 0
+        try:
+            while not stop_event.is_set():
+                while not cmd_queue.empty():
+                    cmd_clean = cmd_queue.get_nowait()
+                    cmd_lower = cmd_clean.lower()
+                    if cmd_lower == "start":
+                        logging_active = True
+                        print("[INFO] Logging started; saving incoming rows to CSV.")
+                    elif cmd_lower == "pause":
+                        logging_active = False
+                        print("[INFO] Logging paused; ignoring incoming rows.")
+                    try:
+                        ser.write((cmd_clean + "\n").encode("utf-8"))
+                        ser.flush()
+                    except serial.SerialException as exc:
+                        print(f"[ERROR] Failed to send command to ESP32: {exc}")
+                        stop_event.set()
+                        break
 
-            dump_idle_polls = 0
-            try:
-                while not stop_event.is_set():
-                    raw_bytes = ser.readline()
-                    if not raw_bytes:
-                        if dump_only:
-                            dump_idle_polls += 1
-                            if dump_idle_polls >= 10:
-                                print("[WARN] Timed out waiting for # DUMP_END.")
-                                break
-                        continue
+                if stop_event.is_set():
+                    break
 
-                    dump_idle_polls = 0
-                    line = raw_bytes.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-
-                    if line == "# DUMP_BEGIN":
-                        in_dump = True
-                        print(line)
-                        continue
-
-                    if line == "# DUMP_END":
-                        in_dump = False
-                        print(line)
-                        if dump_only:
-                            if clear_after_dump:
-                                ser.write(b"CLEAR\n")
-                                ser.flush()
-                                time.sleep(0.3)
-                                ack = ser.readline().decode("utf-8", errors="replace").strip()
-                                if ack:
-                                    print(ack)
+                raw_bytes = ser.readline()
+                if not raw_bytes:
+                    if dump_only:
+                        dump_idle_polls += 1
+                        if dump_idle_polls >= 40:
+                            print("[WARN] Timed out waiting for # DUMP_END.")
                             break
-                        continue
+                    continue
 
-                    if line.startswith("#"):
-                        print(line)
-                        continue
+                dump_idle_polls = 0
+                line = raw_bytes.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
 
-                    # In --dump mode, only save rows inside DUMP_BEGIN..DUMP_END
-                    if dump_only and not in_dump:
-                        continue
+                if line == "# DUMP_BEGIN":
+                    in_dump = True
+                    print(line)
+                    continue
 
-                    row = parse_csv_row(
-                        line,
-                        keep_esp_timestamp=keep_esp_timestamp,
-                        is_dump_row=in_dump,
-                    )
-                    if row is None:
-                        continue
+                if line == "# DUMP_END":
+                    in_dump = False
+                    print(line)
+                    if dump_only:
+                        if clear_after_dump:
+                            ser.write(b"CLEAR\n")
+                            ser.flush()
+                            time.sleep(0.3)
+                            ack = ser.readline().decode("utf-8", errors="replace").strip()
+                            if ack:
+                                print(ack)
+                        break
+                    continue
 
-                    writer.writerow(row)
-                    csv_file.flush()
-                    rows_saved += 1
-                    print(f"[{rows_saved}] {','.join(row)}")
-            except KeyboardInterrupt:
-                print("\nStopping logger...")
-            finally:
-                stop_event.set()
+                if line.startswith("#"):
+                    print(line)
+                    continue
+
+                # In --dump mode, only save rows inside DUMP_BEGIN..DUMP_END
+                if dump_only and not in_dump:
+                    continue
+
+                # In live mode, ignore rows until the user types START (unless dumping)
+                if not dump_only and not logging_active and not in_dump:
+                    continue
+
+                row = parse_csv_row(
+                    line,
+                    keep_esp_timestamp=keep_esp_timestamp,
+                    is_dump_row=in_dump,
+                )
+                if row is None:
+                    continue
+
+                active_writer = ensure_csv_writer()
+                active_writer.writerow(row)
+                csv_file.flush()
+                rows_saved += 1
+                print(f"[{rows_saved}] {','.join(row)}")
+        except KeyboardInterrupt:
+            print("\nStopping logger...")
+        finally:
+            stop_event.set()
+            if csv_file is not None:
+                csv_file.close()
 
     print(f"Done. Total rows saved in this session: {rows_saved}")
     return rows_saved
