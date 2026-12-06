@@ -11,9 +11,8 @@ START, STATUS) directly in this terminal while in live mode.
 Usage:
     python firmware/data_collection/serial_logger.py --port COM3
     python firmware/data_collection/serial_logger.py --port COM3 --dump --clear-after-dump
-
-If COM3 fails with "Access is denied" (Arduino IDE Serial Monitor locking the port):
     taskkill /F /IM serial-monitor.exe
+    python serial_logger.py --port COM3 --dump
     python serial_logger.py --port COM3
 """
 
@@ -51,9 +50,10 @@ VALID_LABELS = {
     "Optimal",
     "Heat_Stress",
     "Water_Stress",
+    "Overwatered",
     "Low_Light",
     "Multiple_Stress",
-    "Test"
+    "Test",
 }
 
 
@@ -106,6 +106,7 @@ def parse_csv_row(
     line: str,
     keep_esp_timestamp: bool,
     is_dump_row: bool = False,
+    label_override: str | None = None,
 ) -> list[str] | None:
     """Validate an incoming CSV line from the ESP32 and format it for output."""
     parts = [part.strip() for part in line.split(",")]
@@ -117,6 +118,8 @@ def parse_csv_row(
         return None
 
     raw_ts, trial_id, temp_s, hum_s, soil_s, light_s, label = parts
+    if label_override is not None:
+        label = label_override
 
     if not trial_id or label not in VALID_LABELS:
         print(f"[WARN] Skipping row with invalid trial_id or label: {line}")
@@ -165,20 +168,28 @@ def run_logger(
     keep_esp_timestamp: bool,
     dump_only: bool,
     clear_after_dump: bool,
+    label_override: str | None = None,
 ) -> int:
     """Connect to the ESP32 serial port, log live or dump flash data to CSV."""
+    if label_override is not None and label_override not in VALID_LABELS:
+        raise SystemExit(
+            f"Invalid --label {label_override!r}. Allowed: {', '.join(sorted(VALID_LABELS))}"
+        )
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     mode = "w" if overwrite else "a"
     write_header = overwrite or not output_path.exists() or output_path.stat().st_size == 0
 
     print(f"Connecting to {port} at {baud} baud...")
     print(f"Saving CSV to: {output_path}")
+    if label_override is not None:
+        print(f"Python label override active: {label_override}")
     if dump_only:
         print("Mode: OFFLINE FLASH DUMP (will request LittleFS log and exit)\n")
     else:
         print(
             "Mode: LIVE LOGGING (starts PAUSED - nothing is written to CSV until you type START)\n"
-            "Set trial/label first (e.g., TRIAL:3, label:Test, STATUS), then type START to log.\n"
+            "Set trial/label first (e.g., TRIAL:3, label:Test, label:Overwatered, STATUS), then type START to log.\n"
             "Type PAUSE to pause again, or 'quit' / Ctrl+C to stop.\n"
         )
 
@@ -200,7 +211,7 @@ def run_logger(
                 csv_file.flush()
         return writer
 
-    with serial.Serial(port, baudrate=baud, timeout=0.25) as ser:
+    with serial.Serial(port, baudrate=baud, timeout=0.25, write_timeout=1.0) as ser:
         # Allow ESP32 to finish booting if opening Serial triggers a reset
         time.sleep(2.2)
 
@@ -212,14 +223,18 @@ def run_logger(
             ser.write(b"DUMP\n")
             ser.flush()
         else:
-            ser.write(b"PAUSE\n")
-            ser.flush()
             input_thread = threading.Thread(
                 target=command_input_loop,
                 args=(cmd_queue, stop_event),
                 daemon=True,
             )
             input_thread.start()
+            try:
+                ser.write(b"PAUSE\n")
+                ser.flush()
+            except serial.SerialException as exc:
+                print(f"[WARN] Could not send initial PAUSE to ESP32: {exc}")
+            print("[READY] Type a command (TRIAL:..., label:..., STATUS, START) and press Enter:")
 
         dump_idle_polls = 0
         try:
@@ -233,6 +248,14 @@ def run_logger(
                     elif cmd_lower == "pause":
                         logging_active = False
                         print("[INFO] Logging paused; ignoring incoming rows.")
+                    elif cmd_lower.startswith("label:"):
+                        requested_label = cmd_clean.split(":", 1)[1].strip()
+                        if requested_label == "Overwatered":
+                            label_override = "Overwatered"
+                            print("[INFO] Python label override -> Overwatered (no ESP32 reflash needed).")
+                            continue
+                        if requested_label in VALID_LABELS:
+                            label_override = None
                     try:
                         ser.write((cmd_clean + "\n").encode("utf-8"))
                         ser.flush()
@@ -293,6 +316,7 @@ def run_logger(
                     line,
                     keep_esp_timestamp=keep_esp_timestamp,
                     is_dump_row=in_dump,
+                    label_override=label_override,
                 )
                 if row is None:
                     continue
@@ -353,6 +377,10 @@ def main() -> None:
         action="store_true",
         help="Clear the ESP32 LittleFS /log.csv after a successful --dump.",
     )
+    parser.add_argument(
+        "--label",
+        help="Override the label written to CSV in Python without reflashing ESP32.",
+    )
 
     args = parser.parse_args()
     port = select_serial_port(args.port)
@@ -364,6 +392,7 @@ def main() -> None:
         keep_esp_timestamp=args.keep_esp_timestamp,
         dump_only=args.dump,
         clear_after_dump=args.clear_after_dump,
+        label_override=args.label,
     )
 
 
