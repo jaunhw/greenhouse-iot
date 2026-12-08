@@ -36,6 +36,8 @@ VALID_CLASSES: tuple[str, ...] = (
     "Water_Stress",
     "Low_Light",
     "Multiple_Stress",
+    "Overwatered",
+    "Soil_Out_Of_Pot",
 )
 
 # Model-driven actuator response map (Section 13 of project handoff).
@@ -64,6 +66,16 @@ ACTUATOR_RESPONSE_MAP: dict[str, dict[str, str]] = {
         "ventilation": "OPEN",
         "pump": "ON",
         "dashboard_status": "Combined stress warning",
+    },
+    "Overwatered": {
+        "ventilation": "OPEN",
+        "pump": "OFF",
+        "dashboard_status": "Overwatered warning",
+    },
+    "Soil_Out_Of_Pot": {
+        "ventilation": "NORMAL",
+        "pump": "OFF",
+        "dashboard_status": "Soil sensor out of pot",
     },
 }
 

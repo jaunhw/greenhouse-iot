@@ -1,5 +1,5 @@
 {
-  "raw_rows": 3279,
+  "raw_rows": 3679,
   "invalid_timestamp_rows": 0,
   "missing_values_per_column": {
     "timestamp": 0,
@@ -15,11 +15,9 @@
       "Test": 348
     },
     "missing_required_values": 0,
-    "invalid_or_out_of_scope_labels": {
-      "Overwatered": 436
-    },
+    "invalid_or_out_of_scope_labels": {},
     "physically_impossible_readings": 130,
     "exact_duplicate_rows": 0
   },
-  "clean_rows": 2365
+  "clean_rows": 3201
 }

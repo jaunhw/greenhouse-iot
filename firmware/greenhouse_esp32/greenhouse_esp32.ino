@@ -192,9 +192,9 @@ void enterSafeFallback(const char* reason) {
 void updateStatusLEDsForPrediction(const String& prediction) {
   if (prediction == "Optimal") {
     setStatusLEDs(true, false, false);
-  } else if (prediction == "Multiple_Stress" || prediction == "SAFE_FALLBACK") {
+  } else if (prediction == "Multiple_Stress" || prediction == "SAFE_FALLBACK" || prediction == "Soil_Out_Of_Pot") {
     setStatusLEDs(false, false, true);
-  } else if (prediction == "Heat_Stress" || prediction == "Water_Stress" || prediction == "Low_Light") {
+  } else if (prediction == "Heat_Stress" || prediction == "Water_Stress" || prediction == "Low_Light" || prediction == "Overwatered") {
     setStatusLEDs(false, true, false);
   } else {
     setStatusLEDs(false, true, false);
@@ -207,6 +207,8 @@ bool isKnownPredictionLabel(const String& label) {
          label == "Water_Stress" ||
          label == "Low_Light" ||
          label == "Multiple_Stress" ||
+         label == "Overwatered" ||
+         label == "Soil_Out_Of_Pot" ||
          label == "SAFE_FALLBACK";
 }
 

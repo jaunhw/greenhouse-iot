@@ -45,6 +45,8 @@ CLASS_COLORS: dict[str, str] = {
     "Water_Stress": "blue",
     "Low_Light": "violet",
     "Multiple_Stress": "red",
+    "Overwatered": "blue",
+    "Soil_Out_Of_Pot": "orange",
     "SAFE_FALLBACK": "red",
 }
 

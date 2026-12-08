@@ -53,6 +53,7 @@ VALID_LABELS = {
     "Overwatered",
     "Low_Light",
     "Multiple_Stress",
+    "Soil_Out_Of_Pot",
     "Test",
 }
 

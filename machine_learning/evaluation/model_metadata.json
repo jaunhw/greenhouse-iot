@@ -2,7 +2,7 @@
   "model_name": "GreenhouseGuard_RandomForest",
   "model_type": "RandomForestClassifier",
   "model_version": "1.0.0",
-  "trained_at_utc": "2026-12-08T07:56:15.537697+00:00",
+  "trained_at_utc": "2026-12-08T08:57:27.711522+00:00",
   "python_version": "3.14.10",
   "sklearn_version": "1.9.1",
   "joblib_version": "1.6.0",
@@ -17,99 +17,119 @@
     "Low_Light",
     "Multiple_Stress",
     "Optimal",
+    "Overwatered",
+    "Soil_Out_Of_Pot",
     "Water_Stress"
   ],
   "best_params": {
     "class_weight": "balanced",
     "max_depth": null,
-    "max_features": "sqrt",
+    "max_features": null,
     "min_samples_leaf": 1,
     "min_samples_split": 2,
     "n_estimators": 200
   },
-  "cv_macro_f1": 0.9654625149484962,
-  "dataset_rows_clean": 2365,
-  "train_rows": 1655,
-  "test_rows": 710,
+  "cv_macro_f1": 0.8464697994369426,
+  "dataset_rows_clean": 3201,
+  "train_rows": 2182,
+  "test_rows": 1019,
   "train_trials": [
     "morning_heat_1",
-    "morning_heat_3",
-    "morning_no_water_1",
+    "morning_heat_2",
+    "morning_no_water_3",
     "morning_no_water_4",
     "morning_optimal_1",
     "morning_optimal_2",
+    "morning_overwatered",
+    "morning_overwatered_2",
     "night_low_light_moist_1",
-    "night_no_light_2",
+    "night_no_light",
     "night_no_light_2_dry",
     "night_no_light_3_dry",
     "night_no_light_no_moisture_2",
-    "night_no_light_no_moisture_3"
+    "night_no_light_no_moisture_3",
+    "soil_out_of_pot_1",
+    "soil_out_of_pot_2"
   ],
   "test_trials": [
-    "morning_heat_2",
-    "morning_no_water_3",
+    "morning_heat_3",
+    "morning_no_water_1",
     "morning_optimal_3",
-    "night_no_light",
-    "night_no_light_no_moisture_1"
+    "morning_overwatered_3",
+    "night_no_light_2",
+    "night_no_light_no_moisture_1",
+    "soil_out_of_pot_3"
   ],
   "test_metrics": {
-    "accuracy": 0.9788732394366197,
-    "precision_macro": 0.986111111111111,
-    "recall_macro": 0.985645933014354,
-    "f1_macro": 0.9853615866611921,
-    "precision_weighted": 0.9803403755868546,
-    "recall_weighted": 0.9788732394366197,
-    "f1_weighted": 0.9788600392184766,
+    "accuracy": 0.930323846908734,
+    "precision_macro": 0.9322472523911374,
+    "recall_macro": 0.9736549165120595,
+    "f1_macro": 0.9476383307869017,
+    "precision_weighted": 0.9440814746022984,
+    "recall_weighted": 0.930323846908734,
+    "f1_weighted": 0.9307008334637791,
     "per_class": {
       "Optimal": {
-        "precision": 1.0,
+        "precision": 0.7194244604316546,
         "recall": 1.0,
-        "f1-score": 1.0,
+        "f1-score": 0.8368200836820083,
         "support": 100.0
       },
       "Heat_Stress": {
-        "precision": 1.0,
+        "precision": 0.9009009009009009,
         "recall": 1.0,
-        "f1-score": 1.0,
+        "f1-score": 0.9478672985781991,
         "support": 100.0
       },
       "Water_Stress": {
         "precision": 1.0,
+        "recall": 0.8155844155844156,
+        "f1-score": 0.8984263233190272,
+        "support": 385.0
+      },
+      "Low_Light": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1-score": 1.0,
+        "support": 33.0
+      },
+      "Multiple_Stress": {
+        "precision": 0.9054054054054054,
+        "recall": 1.0,
+        "f1-score": 0.950354609929078,
+        "support": 201.0
+      },
+      "Overwatered": {
+        "precision": 1.0,
         "recall": 1.0,
         "f1-score": 1.0,
         "support": 100.0
       },
-      "Low_Light": {
+      "Soil_Out_Of_Pot": {
         "precision": 1.0,
-        "recall": 0.9282296650717703,
-        "f1-score": 0.9627791563275434,
-        "support": 209.0
-      },
-      "Multiple_Stress": {
-        "precision": 0.9305555555555556,
         "recall": 1.0,
-        "f1-score": 0.9640287769784173,
-        "support": 201.0
+        "f1-score": 1.0,
+        "support": 100.0
       },
-      "accuracy": 0.9788732394366197,
+      "accuracy": 0.930323846908734,
       "macro avg": {
-        "precision": 0.986111111111111,
-        "recall": 0.985645933014354,
-        "f1-score": 0.9853615866611921,
-        "support": 710.0
+        "precision": 0.9322472523911374,
+        "recall": 0.9736549165120595,
+        "f1-score": 0.9476383307869017,
+        "support": 1019.0
       },
       "weighted avg": {
-        "precision": 0.9803403755868546,
-        "recall": 0.9788732394366197,
-        "f1-score": 0.9788600392184766,
-        "support": 710.0
+        "precision": 0.9440814746022984,
+        "recall": 0.930323846908734,
+        "f1-score": 0.9307008334637791,
+        "support": 1019.0
       }
     }
   },
   "feature_importances": {
-    "temperature": 0.19350906197300907,
-    "humidity": 0.3143427663272421,
-    "soil_moisture": 0.3557573648973667,
-    "light": 0.136390806802382
+    "temperature": 0.14314123526597372,
+    "humidity": 0.2630799362705862,
+    "soil_moisture": 0.5365145288447668,
+    "light": 0.05726429961867341
   }
 }
