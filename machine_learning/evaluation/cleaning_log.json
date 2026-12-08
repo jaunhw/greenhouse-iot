@@ -1,0 +1,25 @@
+{
+  "raw_rows": 3279,
+  "invalid_timestamp_rows": 0,
+  "missing_values_per_column": {
+    "timestamp": 0,
+    "trial_id": 0,
+    "temperature": 0,
+    "humidity": 0,
+    "soil_moisture": 0,
+    "light": 0,
+    "label": 0
+  },
+  "exclusions": {
+    "ignored_labels": {
+      "Test": 348
+    },
+    "missing_required_values": 0,
+    "invalid_or_out_of_scope_labels": {
+      "Overwatered": 436
+    },
+    "physically_impossible_readings": 130,
+    "exact_duplicate_rows": 0
+  },
+  "clean_rows": 2365
+}
