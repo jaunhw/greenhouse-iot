@@ -27,6 +27,7 @@ try:
         GreenhousePredictor,
         SensorValidationError,
     )
+    from backend.mqtt_config import load_mqtt_config
 except ImportError:
     from inference import (
         FEATURE_ORDER,
@@ -34,6 +35,9 @@ except ImportError:
         GreenhousePredictor,
         SensorValidationError,
     )
+    from mqtt_config import load_mqtt_config
+
+_MQTT_DEFAULTS = load_mqtt_config()
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -46,17 +50,17 @@ logger = logging.getLogger("greenhouse.mqtt_bridge")
 class BridgeConfig:
     """Runtime MQTT and safety settings loaded from environment variables."""
 
-    broker: str = os.getenv("MQTT_BROKER", "broker.hivemq.com")
-    port: int = int(os.getenv("MQTT_PORT", "1883"))
-    username: str | None = os.getenv("MQTT_USERNAME") or None
-    password: str | None = os.getenv("MQTT_PASSWORD") or None
-    use_tls: bool = os.getenv("MQTT_USE_TLS", "false").lower() in {"1", "true", "yes"}
+    broker: str = os.getenv("MQTT_BROKER", str(_MQTT_DEFAULTS["broker"]))
+    port: int = int(os.getenv("MQTT_PORT", str(_MQTT_DEFAULTS["port"])))
+    username: str | None = os.getenv("MQTT_USERNAME") or _MQTT_DEFAULTS.get("username") or None
+    password: str | None = os.getenv("MQTT_PASSWORD") or _MQTT_DEFAULTS.get("password") or None
+    use_tls: bool = os.getenv("MQTT_USE_TLS", str(_MQTT_DEFAULTS["use_tls"])).lower() in {"1", "true", "yes"}
     client_id: str = os.getenv("MQTT_CLIENT_ID", "greenhouseguard-python-bridge")
 
-    topic_sensors: str = os.getenv("MQTT_TOPIC_SENSORS", "greenhouse/sensors")
-    topic_prediction: str = os.getenv("MQTT_TOPIC_PREDICTION", "greenhouse/prediction")
-    topic_actuator: str = os.getenv("MQTT_TOPIC_ACTUATOR", "greenhouse/actuator")
-    topic_health: str = os.getenv("MQTT_TOPIC_HEALTH", "greenhouse/health")
+    topic_sensors: str = os.getenv("MQTT_TOPIC_SENSORS", str(_MQTT_DEFAULTS["topic_sensors"]))
+    topic_prediction: str = os.getenv("MQTT_TOPIC_PREDICTION", str(_MQTT_DEFAULTS["topic_prediction"]))
+    topic_actuator: str = os.getenv("MQTT_TOPIC_ACTUATOR", str(_MQTT_DEFAULTS["topic_actuator"]))
+    topic_health: str = os.getenv("MQTT_TOPIC_HEALTH", str(_MQTT_DEFAULTS["topic_health"]))
 
     # Safety & rate-limiting parameters (Section 14 of project handoff).
     stability_count: int = int(os.getenv("PREDICTION_STABILITY_COUNT", "2"))

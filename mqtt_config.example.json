@@ -1,0 +1,11 @@
+{
+  "broker": "broker.hivemq.com",
+  "port": 1883,
+  "username": "",
+  "password": "",
+  "use_tls": false,
+  "topic_sensors": "greenhouse/sensors",
+  "topic_prediction": "greenhouse/prediction",
+  "topic_actuator": "greenhouse/actuator",
+  "topic_health": "greenhouse/health"
+}

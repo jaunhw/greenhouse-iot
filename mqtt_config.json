@@ -1,0 +1,13 @@
+{
+  "wifi_ssid": "KUANTAN",
+  "wifi_password": "wijaya88",
+  "broker": "g5f12583.ala.asia-southeast1.emqxsl.com",
+  "port": 8883,
+  "username": "admin1234",
+  "password": "admin1234",
+  "use_tls": true,
+  "topic_sensors": "greenhouse/sensors",
+  "topic_prediction": "greenhouse/prediction",
+  "topic_actuator": "greenhouse/actuator",
+  "topic_health": "greenhouse/health"
+}

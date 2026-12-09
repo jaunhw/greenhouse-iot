@@ -9,16 +9,26 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import sys
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
 import pandas as pd
 import streamlit as st
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from backend.mqtt_config import load_mqtt_config
+
+_MQTT_DEFAULTS = load_mqtt_config()
 
 st.set_page_config(
     page_title="GreenhouseGuard Dashboard",
@@ -26,16 +36,16 @@ st.set_page_config(
     layout="wide",
 )
 
-DEFAULT_BROKER = os.getenv("MQTT_BROKER", "broker.hivemq.com")
-DEFAULT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-DEFAULT_USE_TLS = os.getenv("MQTT_USE_TLS", "false").lower() in {"1", "true", "yes"}
-DEFAULT_USERNAME = os.getenv("MQTT_USERNAME", "")
-DEFAULT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
+DEFAULT_BROKER = os.getenv("MQTT_BROKER", str(_MQTT_DEFAULTS["broker"]))
+DEFAULT_PORT = int(os.getenv("MQTT_PORT", str(_MQTT_DEFAULTS["port"])))
+DEFAULT_USE_TLS = os.getenv("MQTT_USE_TLS", str(_MQTT_DEFAULTS["use_tls"])).lower() in {"1", "true", "yes"}
+DEFAULT_USERNAME = os.getenv("MQTT_USERNAME") or str(_MQTT_DEFAULTS.get("username") or "")
+DEFAULT_PASSWORD = os.getenv("MQTT_PASSWORD") or str(_MQTT_DEFAULTS.get("password") or "")
 
-TOPIC_SENSORS = os.getenv("MQTT_TOPIC_SENSORS", "greenhouse/sensors")
-TOPIC_PREDICTION = os.getenv("MQTT_TOPIC_PREDICTION", "greenhouse/prediction")
-TOPIC_ACTUATOR = os.getenv("MQTT_TOPIC_ACTUATOR", "greenhouse/actuator")
-TOPIC_HEALTH = os.getenv("MQTT_TOPIC_HEALTH", "greenhouse/health")
+TOPIC_SENSORS = os.getenv("MQTT_TOPIC_SENSORS", str(_MQTT_DEFAULTS["topic_sensors"]))
+TOPIC_PREDICTION = os.getenv("MQTT_TOPIC_PREDICTION", str(_MQTT_DEFAULTS["topic_prediction"]))
+TOPIC_ACTUATOR = os.getenv("MQTT_TOPIC_ACTUATOR", str(_MQTT_DEFAULTS["topic_actuator"]))
+TOPIC_HEALTH = os.getenv("MQTT_TOPIC_HEALTH", str(_MQTT_DEFAULTS["topic_health"]))
 
 STALE_THRESHOLD_SEC = float(os.getenv("SENSOR_STALE_TIMEOUT_SEC", "15.0"))
 

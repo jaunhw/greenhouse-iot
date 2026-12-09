@@ -23,20 +23,18 @@
 #include <ESP32Servo.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include "mqtt_secrets.h"
 
 // -------------------- Wi-Fi & MQTT Config ----------------
-const char* WIFI_SSID     = "YOUR_WIFI_SSID";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
+// Values are loaded from mqtt_secrets.h (generated from mqtt_config.json).
+const char* MQTT_USER      = MQTT_USERNAME;
+const char* MQTT_PASS      = MQTT_PASSWORD;
+const char* DEVICE_ID      = "esp32-greenhouse-01";
 
-const char* MQTT_BROKER   = "broker.hivemq.com";
-const uint16_t MQTT_PORT  = 1883;
-const char* MQTT_USER     = "";  // Leave empty if broker is unauthenticated
-const char* MQTT_PASS     = "";
-const char* DEVICE_ID     = "esp32-greenhouse-01";
-
-const char* TOPIC_SENSORS  = "greenhouse/sensors";
-const char* TOPIC_ACTUATOR = "greenhouse/actuator";
-const char* TOPIC_HEALTH   = "greenhouse/health";
+const char* TOPIC_SENSORS  = MQTT_TOPIC_SENSORS;
+const char* TOPIC_ACTUATOR = MQTT_TOPIC_ACTUATOR;
+const char* TOPIC_HEALTH   = MQTT_TOPIC_HEALTH;
 
 // -------------------- Pin Definitions --------------------
 #define DHT_PIN         4
@@ -51,6 +49,9 @@ const char* TOPIC_HEALTH   = "greenhouse/health";
 #define LED_YELLOW_PIN  26
 #define LED_RED_PIN     27
 
+#define BTN_SERVO_PIN   32   // Manual servo toggle (INPUT_PULLUP, pressed = LOW)
+#define BTN_PUMP_PIN    33   // Manual pump toggle  (INPUT_PULLUP, pressed = LOW)
+
 // -------------------- Sensor & Actuator Config -----------
 // Change DHT11 to DHT22 if using a DHT22 sensor.
 #define DHT_TYPE              DHT11
@@ -58,10 +59,25 @@ const char* TOPIC_HEALTH   = "greenhouse/health";
 #define SOIL_MIN_VALID_ADC    101    // Reject disconnected-probe <= 100 readings
 #define PUBLISH_INTERVAL_MS   2000   // DHT11/DHT22 minimum safe interval (2s)
 
-// Pump logic level: LOW = OFF, HIGH = ON (matches data_collection.ino).
-// Set PUMP_ON_LEVEL to LOW / PUMP_OFF_LEVEL to HIGH if using an active-low relay.
-#define PUMP_ON_LEVEL         HIGH
-#define PUMP_OFF_LEVEL        LOW
+// Pump logic level: Active-LOW 5V relay.
+// Uses open-drain for OFF (pinMode INPUT) so 5V VCC cannot latch through 3.3V HIGH.
+#define PUMP_ACTIVE_LOW       1
+#define PUMP_ON_LEVEL         LOW
+#define PUMP_OFF_LEVEL        HIGH
+
+void writePumpPin(bool turnOn) {
+#if PUMP_ACTIVE_LOW
+  if (turnOn) {
+    pinMode(PUMP_PIN, OUTPUT);
+    digitalWrite(PUMP_PIN, LOW);
+  } else {
+    pinMode(PUMP_PIN, INPUT);
+  }
+#else
+  pinMode(PUMP_PIN, OUTPUT);
+  digitalWrite(PUMP_PIN, turnOn ? HIGH : LOW);
+#endif
+}
 
 // Continuous-rotation MG995 tuning (from firmware/servo_test/servo_test.ino).
 // Set SERVO_IS_CONTINUOUS to 0 if using a standard positional 0-180 deg servo.
@@ -82,11 +98,16 @@ const char* TOPIC_HEALTH   = "greenhouse/health";
 
 DHT dht(DHT_PIN, DHT_TYPE);
 Servo ventServo;
+#if MQTT_USE_TLS
+WiFiClientSecure wifiClient;
+#else
 WiFiClient wifiClient;
+#endif
 PubSubClient mqttClient(wifiClient);
 
 // -------------------- Runtime State ----------------------
 bool ventIsOpen            = false;
+bool manualServoOverride   = false;
 bool pumpIsOn              = false;
 bool bridgeOnline          = false;
 String currentPrediction   = "STARTUP";
@@ -162,14 +183,14 @@ void setPump(bool turnOn, const char* reason) {
   }
 
   if (turnOn) {
-    digitalWrite(PUMP_PIN, PUMP_ON_LEVEL);
+    writePumpPin(true);
     pumpIsOn = true;
     pumpStartedAtMs = now;
     Serial.print(F("[ACTUATOR] Pump -> ON ("));
     Serial.print(reason);
     Serial.println(F(")"));
   } else {
-    digitalWrite(PUMP_PIN, PUMP_OFF_LEVEL);
+    writePumpPin(false);
     if (pumpIsOn) {
       pumpCooldownUntil = now + PUMP_COOLDOWN_MS;
     }
@@ -183,7 +204,9 @@ void setPump(bool turnOn, const char* reason) {
 
 void enterSafeFallback(const char* reason) {
   setPump(false, reason);
-  setVentilation(false);
+  if (!manualServoOverride) {
+    setVentilation(false);
+  }
   setStatusLEDs(false, false, true);
   Serial.print(F("[SAFETY] Safe fallback active: "));
   Serial.println(reason);
@@ -265,7 +288,9 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
-  setVentilation(vent == "OPEN");
+  if (!manualServoOverride) {
+    setVentilation(vent == "OPEN");
+  }
   setPump(pump == "ON", doc["reason"] | "mqtt_command");
   updateStatusLEDsForPrediction(prediction);
 }
@@ -401,18 +426,71 @@ void enforceLocalSafetyLimits() {
   }
 }
 
+// -------------------- Manual Pushbuttons -----------------
+struct ButtonState {
+  int pin;
+  int lastReading;
+  int stableState;
+  unsigned long lastChangeMs;
+};
+
+ButtonState buttons[2] = {
+  {BTN_SERVO_PIN, HIGH, HIGH, 0},  // Index 0: Servo override switch
+  {BTN_PUMP_PIN,  HIGH, HIGH, 0},  // Index 1: Pump toggle button
+};
+const unsigned long BUTTON_DEBOUNCE_MS = 50UL;
+
+bool updateDebouncedState(int idx) {
+  ButtonState& btn = buttons[idx];
+  int reading = digitalRead(btn.pin);
+  unsigned long now = millis();
+
+  if (reading != btn.lastReading) {
+    btn.lastChangeMs = now;
+    btn.lastReading = reading;
+  }
+
+  if ((now - btn.lastChangeMs) >= BUTTON_DEBOUNCE_MS && reading != btn.stableState) {
+    btn.stableState = reading;
+    return true;  // State changed
+  }
+  return false;
+}
+
+void handleManualButtons() {
+  // GPIO 32: Latching ON/OFF switch for manual door override
+  if (updateDebouncedState(0)) {
+    manualServoOverride = (buttons[0].stableState == LOW);
+    lastCommandMs = millis();
+    setVentilation(manualServoOverride);
+    beep(30);
+    Serial.println(manualServoOverride
+      ? F("[SWITCH] Manual servo override ON -> Door OPEN.")
+      : F("[SWITCH] Manual servo override OFF -> Returning to auto mode."));
+  }
+
+  // GPIO 33: Momentary pushbutton for manual pump toggle
+  if (updateDebouncedState(1) && buttons[1].stableState == LOW) {
+    lastCommandMs = millis();
+    setPump(!pumpIsOn, "manual_button");
+    beep(30);
+    Serial.println(F("[BUTTON] Manual pump toggle."));
+  }
+}
+
 // -------------------- Setup & Loop -----------------------
 void setup() {
   Serial.begin(115200);
   delay(500);
 
-  pinMode(PUMP_PIN, OUTPUT);
-  digitalWrite(PUMP_PIN, PUMP_OFF_LEVEL);
+  writePumpPin(false);
 
   pinMode(BUZZER_PIN, OUTPUT);
   pinMode(LED_GREEN_PIN, OUTPUT);
   pinMode(LED_YELLOW_PIN, OUTPUT);
   pinMode(LED_RED_PIN, OUTPUT);
+  pinMode(BTN_SERVO_PIN, INPUT_PULLUP);
+  pinMode(BTN_PUMP_PIN, INPUT_PULLUP);
   setStatusLEDs(false, true, false);
 
   ventServo.setPeriodHertz(50);
@@ -430,6 +508,11 @@ void setup() {
   dht.begin();
   delay(1500);
 
+#if MQTT_USE_TLS
+  // Skip root CA verification for prototyping with EMQX Cloud TLS (port 8883)
+  wifiClient.setInsecure();
+#endif
+
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
   mqttClient.setBufferSize(512);
   mqttClient.setCallback(onMqttMessage);
@@ -439,6 +522,7 @@ void setup() {
 }
 
 void loop() {
+  handleManualButtons();
   ensureWifiConnected();
   ensureMqttConnected();
 
