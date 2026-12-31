@@ -24,6 +24,29 @@ from gtts import gTTS
 
 DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
+CROP_PROFILES: dict[str, dict[str, str]] = {
+    "Selada (Lettuce)": {
+        "temp": "18–24 °C",
+        "humidity": "50–70 %",
+        "note": "Sensitif terhadap suhu panas; butuh media lembap merata namun tidak tergenang.",
+    },
+    "Cabai (Chili)": {
+        "temp": "24–30 °C",
+        "humidity": "60–80 %",
+        "note": "Tahan hangat; hindari kekeringan ekstrem saat fase berbunga.",
+    },
+    "Tomat (Tomato)": {
+        "temp": "21–27 °C",
+        "humidity": "60–75 %",
+        "note": "Butuh cahaya cukup tinggi dan sirkulasi udara baik untuk mencegah jamur.",
+    },
+    "Umum (General)": {
+        "temp": "22–30 °C",
+        "humidity": "55–75 %",
+        "note": "Profil standar tanaman rumah kaca tropis.",
+    },
+}
+
 TEMPLATE_QUESTIONS: list[tuple[str, str]] = [
     (
         "1. Kondisi Saat Ini",
@@ -62,9 +85,14 @@ def build_greenhouse_context(
     prediction: dict[str, Any] | None,
     actuator: dict[str, Any] | None,
     history: list[dict[str, Any]] | None = None,
+    crop_name: str = "Selada (Lettuce)",
 ) -> str:
-    """Format live GreenhouseGuard telemetry and ML output into a prompt context."""
-    lines = ["=== KONDISI REAL-TIME GREENHOUSEGUARD ==="]
+    """Format live GreenhouseGuard telemetry, crop profile, and ML output into a prompt context."""
+    profile = CROP_PROFILES.get(crop_name, CROP_PROFILES["Umum (General)"])
+    lines = [
+        "=== KONDISI REAL-TIME GREENHOUSEGUARD ===",
+        f"- Tanaman Dipilih: {crop_name} (Target Ideal: Suhu {profile['temp']}, RH {profile['humidity']}. Catatan: {profile['note']})",
+    ]
 
     if sensors:
         lines.append(

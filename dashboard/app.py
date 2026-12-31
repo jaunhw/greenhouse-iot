@@ -34,6 +34,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from backend.llm_assistant import (
+    CROP_PROFILES,
     DEFAULT_GEMINI_MODEL,
     TEMPLATE_QUESTIONS,
     ask_gemini_audio,
@@ -42,6 +43,7 @@ from backend.llm_assistant import (
     play_audio_on_device,
     synthesize_speech_mp3,
 )
+from backend.inference import ACTUATOR_RESPONSE_MAP, GreenhousePredictor
 from backend.mqtt_config import load_mqtt_config
 
 _MQTT_DEFAULTS = load_mqtt_config()
@@ -701,6 +703,86 @@ class DashboardMQTTWorker:
         info = self.client.publish(topic_act, json.dumps(payload), qos=1)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 
+    def inject_simulation(self, scenario: str) -> dict[str, Any]:
+        """Inject a built-in simulated reading + ML prediction without external hardware."""
+        import random
+
+        presets: dict[str, dict[str, float]] = {
+            "Optimal": {"temperature": 42.2, "humidity": 34.0, "soil_moisture": 1147, "light": 0},
+            "Heat_Stress": {"temperature": 48.1, "humidity": 20.1, "soil_moisture": 1401, "light": 0},
+            "Water_Stress": {"temperature": 41.9, "humidity": 37.7, "soil_moisture": 2400, "light": 0},
+            "Low_Light": {"temperature": 30.1, "humidity": 97.9, "soil_moisture": 1494, "light": 4054},
+            "Multiple_Stress": {"temperature": 30.3, "humidity": 99.5, "soil_moisture": 2609, "light": 4095},
+            "Overwatered": {"temperature": 42.1, "humidity": 34.3, "soil_moisture": 906, "light": 0},
+            "Soil_Out_Of_Pot": {"temperature": 40.0, "humidity": 50.0, "soil_moisture": 3616, "light": 1365},
+        }
+        base = presets.get(scenario, presets["Optimal"])
+        sensors = {
+            "device_id": "cloud-simulator",
+            "temperature": round(base["temperature"] + random.uniform(-0.2, 0.2), 2),
+            "humidity": round(min(100.0, max(0.0, base["humidity"] + random.uniform(-0.4, 0.4))), 2),
+            "soil_moisture": int(max(0, min(4095, base["soil_moisture"] + random.randint(-10, 10)))),
+            "light": int(max(0, min(4095, base["light"]))),
+        }
+
+        ml_result: dict[str, Any] | None = None
+        try:
+            predictor = _get_cached_predictor()
+            if predictor is not None:
+                ml_result = predictor.predict(sensors)
+        except Exception:
+            ml_result = None
+
+        if ml_result is None:
+            act_map = ACTUATOR_RESPONSE_MAP.get(scenario, ACTUATOR_RESPONSE_MAP["Optimal"])
+            ml_result = {
+                "prediction": scenario,
+                "confidence": 0.95,
+                "probabilities": {scenario: 0.95},
+                "ventilation": act_map["ventilation"],
+                "pump": act_map["pump"],
+                "dashboard_status": act_map["dashboard_status"],
+                "model_version": "sim",
+            }
+
+        now_iso = _utc_now().isoformat()
+        now_mono = time.monotonic()
+        pred_payload = {
+            **ml_result,
+            "sensors": sensors,
+            "sensor_valid": True,
+            "received_at": now_iso,
+        }
+        act_payload = {
+            "prediction": ml_result["prediction"],
+            "ventilation": ml_result["ventilation"],
+            "pump": ml_result["pump"],
+            "safety_override": False,
+            "reason": "built_in_simulation",
+            "timestamp": now_iso,
+        }
+
+        with self.state.lock:
+            self.state.last_message_monotonic = now_mono
+            self.state.last_message_utc = now_iso
+            self.state.latest_sensors = {**sensors, "received_at": now_iso}
+            self.state.latest_prediction = pred_payload
+            self.state.latest_actuator = act_payload
+            self.state.history.append(
+                {
+                    "timestamp": now_iso,
+                    "temperature": float(sensors["temperature"]),
+                    "humidity": float(sensors["humidity"]),
+                    "soil_moisture": float(sensors["soil_moisture"]),
+                    "light": float(sensors["light"]),
+                    "prediction": ml_result["prediction"],
+                }
+            )
+
+        if self.state.mqtt_connected:
+            self.client.publish(self.topics[0], json.dumps(sensors), qos=1)
+        return ml_result
+
     def snapshot(self) -> dict[str, Any]:
         with self.state.lock:
             age_sec = (
@@ -734,6 +816,14 @@ class DashboardMQTTWorker:
             self.client.disconnect()
         except Exception:  # noqa: BLE001
             pass
+
+
+@st.cache_resource
+def _get_cached_predictor() -> GreenhousePredictor | None:
+    try:
+        return GreenhousePredictor()
+    except Exception:
+        return None
 
 
 @st.cache_resource
@@ -795,7 +885,7 @@ def render_login_screen() -> None:
             )
 
 
-def render_sidebar(role: str, display_name: str) -> tuple[str, int, bool, str, str, tuple[str, str, str, str], int, str, bool, bool]:
+def render_sidebar(role: str, display_name: str) -> tuple[str, int, bool, str, str, tuple[str, str, str, str], int, str, bool, bool, str]:
     st.sidebar.markdown(
         f"**Akun Aktif:** `{display_name}` (`{role.upper()}`)"
     )
@@ -803,6 +893,17 @@ def render_sidebar(role: str, display_name: str) -> tuple[str, int, bool, str, s
         for k in ("auth_role", "auth_name"):
             st.session_state.pop(k, None)
         st.rerun()
+
+    st.sidebar.divider()
+    st.sidebar.header("Profil Tanaman")
+    crop_name = st.sidebar.selectbox(
+        "Pilih Tanaman",
+        options=list(CROP_PROFILES.keys()),
+        index=0,
+        help="Saran Gemini AI akan menyesuaikan target suhu & kelembapan ideal tanaman ini.",
+    )
+    crop_info = CROP_PROFILES[crop_name]
+    st.sidebar.caption(f"Target: {crop_info['temp']} | RH {crop_info['humidity']}")
 
     st.sidebar.divider()
     refresh_sec = st.sidebar.slider("Auto-refresh (detik)", min_value=1, max_value=10, value=2)
@@ -860,6 +961,7 @@ def render_sidebar(role: str, display_name: str) -> tuple[str, int, bool, str, s
         gemini_api_key,
         enable_tts,
         play_local_speaker,
+        crop_name,
     )
 
 
@@ -1029,6 +1131,16 @@ def render_live_cards(snap: dict[str, Any]) -> None:
             st.line_chart(chart_df[["soil_moisture", "light"]])
 
 
+def render_pwa_and_audio_banner(enable_tts: bool, crop_name: str) -> None:
+    audio_pill = "🔊 Suara AI Aktif" if enable_tts else "🔇 Suara AI Mute"
+    with st.expander(f"📲 Install sebagai Aplikasi HP (PWA)  •  {audio_pill}  •  🌱 {crop_name}", expanded=False):
+        st.markdown(
+            "- **Android (Chrome):** Ketuk menu **⋮** di kanan atas → **Add to Home screen / Install app**.\n"
+            "- **iPhone (Safari):** Ketuk ikon **Share** → **Add to Home Screen**.\n"
+            "- **Audio TTS:** Jawaban Gemini otomatis dibacakan jika toggle *Aktifkan Suara (TTS)* di sidebar menyala."
+        )
+
+
 def render_admin_board(worker: DashboardMQTTWorker) -> None:
     snap = worker.snapshot()
     pred = snap["latest_prediction"]
@@ -1050,6 +1162,30 @@ def render_admin_board(worker: DashboardMQTTWorker) -> None:
 
     if snap["mqtt_error"]:
         st.error(f"MQTT Error: {snap['mqtt_error']}")
+
+    # 1b. Built-in Cloud Simulation Mode (works without laptop/hardware)
+    st.markdown("**🧪 Built-in Simulation Mode (Demo Tanpa Hardware/Laptop):**")
+    sim_col1, sim_col2 = st.columns([2, 1])
+    with sim_col1:
+        sim_scenario = st.selectbox(
+            "Pilih Skenario Lingkungan",
+            options=[
+                "Optimal",
+                "Heat_Stress",
+                "Water_Stress",
+                "Low_Light",
+                "Multiple_Stress",
+                "Overwatered",
+                "Soil_Out_Of_Pot",
+            ],
+            key="admin_sim_scenario",
+        )
+    with sim_col2:
+        st.write("")
+        st.write("")
+        if st.button("🚀 Simulasikan Sekarang", use_container_width=True):
+            res = worker.inject_simulation(sim_scenario)
+            st.toast(f"Simulasi {res['prediction']} aktif di Dashboard!", icon="🧪")
 
     # 2. Manual Actuator Override via MQTT
     st.markdown("**Kontrol Manual Aktuator (Kirim Perintah MQTT ke ESP32):**")
@@ -1108,20 +1244,17 @@ def render_ai_assistant(
     gemini_api_key: str,
     enable_tts: bool,
     play_local_speaker: bool,
+    crop_name: str,
 ) -> None:
     st.divider()
     st.subheader("🤖 AI Agronomist & Voice Assistant (Gemini)")
     st.caption(
-        f"Model: `{DEFAULT_GEMINI_MODEL}` | RandomForest tetap mengendalikan servo & pompa; "
-        "Gemini membantu menjelaskan kondisi, saran perawatan, dan interaksi suara."
+        f"Model: `{DEFAULT_GEMINI_MODEL}` | Tanaman: **{crop_name}** | RandomForest tetap mengendalikan servo & pompa; "
+        "Gemini menjelaskan kondisi, saran perawatan, dan interaksi suara."
     )
 
-    if "ai_answer" not in st.session_state:
-        st.session_state["ai_answer"] = None
-    if "ai_audio" not in st.session_state:
-        st.session_state["ai_audio"] = None
-    if "ai_question_label" not in st.session_state:
-        st.session_state["ai_question_label"] = None
+    if "ai_chat_history" not in st.session_state:
+        st.session_state["ai_chat_history"] = []
 
     snap = worker.snapshot()
     context = build_greenhouse_context(
@@ -1129,6 +1262,7 @@ def render_ai_assistant(
         prediction=snap["latest_prediction"],
         actuator=snap["latest_actuator"],
         history=snap["history"],
+        crop_name=crop_name,
     )
 
     st.markdown("**5 Pertanyaan Cepat (Tap untuk Tanya):**")
@@ -1143,7 +1277,7 @@ def render_ai_assistant(
     recorded_audio = st.audio_input("Tekan ikon mikrofon untuk merekam pertanyaan", key="voice_prompt")
 
     with st.form("custom_ai_form", clear_on_submit=True):
-        custom_q = st.text_input("Atau ketik pertanyaan lain:", placeholder="Contoh: Apakah suhu sekarang aman untuk selada?")
+        custom_q = st.text_input("Atau ketik pertanyaan lain:", placeholder="Contoh: Apakah suhu sekarang aman untuk tanaman ini?")
         submitted = st.form_submit_button("Kirim Pertanyaan", use_container_width=True)
         if submitted and custom_q.strip():
             selected_question = custom_q.strip()
@@ -1152,16 +1286,13 @@ def render_ai_assistant(
         with st.spinner("Menghubungi Gemini AI..."):
             try:
                 answer = ask_gemini_text(selected_question, context, api_key=gemini_api_key)
-                st.session_state["ai_question_label"] = selected_question
-                st.session_state["ai_answer"] = answer
-                if enable_tts and answer:
-                    mp3_bytes = synthesize_speech_mp3(answer)
-                    st.session_state["ai_audio"] = mp3_bytes
-                    if play_local_speaker:
-                        ok, msg = play_audio_on_device(mp3_bytes)
-                        st.toast(msg, icon="🔊" if ok else "ℹ️")
-                else:
-                    st.session_state["ai_audio"] = None
+                audio_bytes_out = synthesize_speech_mp3(answer) if (enable_tts and answer) else None
+                if audio_bytes_out and play_local_speaker:
+                    ok, msg = play_audio_on_device(audio_bytes_out)
+                    st.toast(msg, icon="🔊" if ok else "ℹ️")
+                st.session_state["ai_chat_history"].append(
+                    {"question": selected_question, "answer": answer, "audio": audio_bytes_out}
+                )
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Gagal memproses Gemini API: {exc}")
 
@@ -1174,25 +1305,32 @@ def render_ai_assistant(
                 try:
                     mime_type = getattr(recorded_audio, "type", None) or "audio/wav"
                     answer = ask_gemini_audio(audio_bytes, mime_type, context, api_key=gemini_api_key)
-                    st.session_state["ai_question_label"] = "Pertanyaan Suara (Direct Audio)"
-                    st.session_state["ai_answer"] = answer
-                    if enable_tts and answer:
-                        mp3_bytes = synthesize_speech_mp3(answer)
-                        st.session_state["ai_audio"] = mp3_bytes
-                        if play_local_speaker:
-                            ok, msg = play_audio_on_device(mp3_bytes)
-                            st.toast(msg, icon="🔊" if ok else "ℹ️")
-                    else:
-                        st.session_state["ai_audio"] = None
+                    audio_bytes_out = synthesize_speech_mp3(answer) if (enable_tts and answer) else None
+                    if audio_bytes_out and play_local_speaker:
+                        ok, msg = play_audio_on_device(audio_bytes_out)
+                        st.toast(msg, icon="🔊" if ok else "ℹ️")
+                    st.session_state["ai_chat_history"].append(
+                        {"question": "🎤 Pertanyaan Suara (Direct Audio)", "answer": answer, "audio": audio_bytes_out}
+                    )
                 except Exception as exc:  # noqa: BLE001
                     st.error(f"Gagal memproses Direct Audio Gemini: {exc}")
 
-    if st.session_state["ai_answer"]:
-        if st.session_state["ai_question_label"]:
-            st.caption(f"Pertanyaan: *{st.session_state['ai_question_label']}*")
-        st.success(st.session_state["ai_answer"])
-        if st.session_state["ai_audio"]:
-            st.audio(st.session_state["ai_audio"], format="audio/mp3", autoplay=True)
+    history_list = st.session_state["ai_chat_history"]
+    if history_list:
+        h_left, h_right = st.columns([3, 1])
+        h_left.markdown(f"**Riwayat Percakapan ({len(history_list)}):**")
+        if h_right.button("🗑️ Hapus Riwayat", use_container_width=True):
+            st.session_state["ai_chat_history"] = []
+            st.rerun()
+
+        for idx, turn in enumerate(history_list):
+            is_latest = idx == len(history_list) - 1
+            with st.chat_message("user"):
+                st.write(turn["question"])
+            with st.chat_message("assistant"):
+                st.write(turn["answer"])
+                if turn.get("audio"):
+                    st.audio(turn["audio"], format="audio/mp3", autoplay=is_latest)
 
 
 def main() -> None:
@@ -1216,6 +1354,7 @@ def main() -> None:
         gemini_api_key,
         enable_tts,
         play_local_speaker,
+        crop_name,
     ) = render_sidebar(role, display_name)
 
     worker = get_mqtt_worker(broker, port, use_tls, username, password, topics)
@@ -1230,7 +1369,8 @@ def main() -> None:
                 render_live_cards(snap)
 
             _live_admin_monitor()
-            render_ai_assistant(worker, gemini_api_key, enable_tts, play_local_speaker)
+            render_pwa_and_audio_banner(enable_tts, crop_name)
+            render_ai_assistant(worker, gemini_api_key, enable_tts, play_local_speaker, crop_name)
 
         with tab_admin:
             render_admin_board(worker)
@@ -1242,7 +1382,8 @@ def main() -> None:
             render_live_cards(snap)
 
         _live_user_monitor()
-        render_ai_assistant(worker, gemini_api_key, enable_tts, play_local_speaker)
+        render_pwa_and_audio_banner(enable_tts, crop_name)
+        render_ai_assistant(worker, gemini_api_key, enable_tts, play_local_speaker, crop_name)
 
 
 if __name__ == "__main__":
