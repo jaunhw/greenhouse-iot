@@ -18,9 +18,23 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from google import genai
-from google.genai import types
-from gtts import gTTS
+try:
+    from google import genai
+    from google.genai import types
+except ImportError as exc:  # pragma: no cover
+    genai = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
+    _GENAI_IMPORT_ERROR = str(exc)
+else:
+    _GENAI_IMPORT_ERROR = ""
+
+try:
+    from gtts import gTTS
+except ImportError as exc:  # pragma: no cover
+    gTTS = None  # type: ignore[assignment]
+    _GTTS_IMPORT_ERROR = str(exc)
+else:
+    _GTTS_IMPORT_ERROR = ""
 
 DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
@@ -138,7 +152,12 @@ def build_greenhouse_context(
     return "\n".join(lines)
 
 
-def _get_client(api_key: str | None = None) -> genai.Client:
+def _get_client(api_key: str | None = None) -> Any:
+    if genai is None:
+        raise RuntimeError(
+            f"Library `google-genai` belum terpasang di server ({_GENAI_IMPORT_ERROR}). "
+            "Pastikan requirements.txt ter-install lalu Reboot app di Streamlit Cloud."
+        )
     resolved_key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
     if not resolved_key:
         raise ValueError(
@@ -197,6 +216,8 @@ def ask_gemini_audio(
 
 def synthesize_speech_mp3(text: str, lang: str = "id") -> bytes:
     """Convert text response into MP3 audio bytes using gTTS."""
+    if gTTS is None:
+        raise RuntimeError(f"Library `gTTS` belum terpasang ({_GTTS_IMPORT_ERROR}).")
     buf = io.BytesIO()
     tts = gTTS(text=text, lang=lang, slow=False)
     tts.write_to_fp(buf)
