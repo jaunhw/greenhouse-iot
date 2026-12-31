@@ -1,11 +1,17 @@
 """Streamlit live monitoring dashboard for GreenhouseGuard.
 
-Subscribes to MQTT telemetry, ML predictions, actuator commands, and inference
-bridge health published by the ESP32 and backend/mqtt_bridge.py.
+Features:
+  - Role-based login system:
+      * User  : Clean, mobile-friendly UX focused on plant status, sensors,
+                trends, and Gemini AI Voice & Chat Assistant.
+      * Admin : Full Admin Board with manual MQTT actuator overrides, MQTT/API
+                configuration, system diagnostics, class probabilities, and CSV export.
+  - Custom HTML/CSS cards, status pills, and responsive layout.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import ssl
@@ -26,12 +32,21 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from backend.llm_assistant import (
+    DEFAULT_GEMINI_MODEL,
+    TEMPLATE_QUESTIONS,
+    ask_gemini_audio,
+    ask_gemini_text,
+    build_greenhouse_context,
+    play_audio_on_device,
+    synthesize_speech_mp3,
+)
 from backend.mqtt_config import load_mqtt_config
 
 _MQTT_DEFAULTS = load_mqtt_config()
 
 st.set_page_config(
-    page_title="GreenhouseGuard Dashboard",
+    page_title="GreenhouseGuard — Smart Monitor",
     page_icon="🌱",
     layout="wide",
 )
@@ -49,16 +64,396 @@ TOPIC_HEALTH = os.getenv("MQTT_TOPIC_HEALTH", str(_MQTT_DEFAULTS["topic_health"]
 
 STALE_THRESHOLD_SEC = float(os.getenv("SENSOR_STALE_TIMEOUT_SEC", "15.0"))
 
-CLASS_COLORS: dict[str, str] = {
-    "Optimal": "green",
-    "Heat_Stress": "orange",
-    "Water_Stress": "blue",
-    "Low_Light": "violet",
-    "Multiple_Stress": "red",
-    "Overwatered": "blue",
-    "Soil_Out_Of_Pot": "orange",
-    "SAFE_FALLBACK": "red",
+# Demo / configurable role credentials (override via environment variables in production)
+AUTH_ACCOUNTS: dict[str, dict[str, str]] = {
+    "admin": {
+        "password": os.getenv("DASHBOARD_ADMIN_PASS", "admin123"),
+        "role": "admin",
+        "display_name": "Administrator",
+    },
+    "user": {
+        "password": os.getenv("DASHBOARD_USER_PASS", "user123"),
+        "role": "user",
+        "display_name": "Petani / User",
+    },
 }
+
+STATUS_THEME: dict[str, tuple[str, str, str, str]] = {
+    # label: (bg_gradient, badge_bg, friendly_title, friendly_desc)
+    "Optimal": (
+        "linear-gradient(135deg, #064e3b 0%, #047857 100%)",
+        "#10b981",
+        "Kondisi Tanaman Optimal",
+        "Suhu, kelembapan, tanah, dan cahaya berada dalam rentang ideal.",
+    ),
+    "Heat_Stress": (
+        "linear-gradient(135deg, #7c2d12 0%, #c2410c 100%)",
+        "#f97316",
+        "Peringatan Stres Panas",
+        "Suhu udara tinggi terdeteksi. Ventilasi dibuka untuk menurunkan panas.",
+    ),
+    "Water_Stress": (
+        "linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 100%)",
+        "#3b82f6",
+        "Peringatan Kekurangan Air",
+        "Media tanam kering. Sistem irigasi diaktifkan sesuai batas aman.",
+    ),
+    "Low_Light": (
+        "linear-gradient(135deg, #4c1d95 0%, #6d28d9 100%)",
+        "#8b5cf6",
+        "Peringatan Cahaya Rendah",
+        "Intensitas cahaya ruang rumah kaca rendah / gelap.",
+    ),
+    "Multiple_Stress": (
+        "linear-gradient(135deg, #7f1d1d 0%, #b91c1c 100%)",
+        "#ef4444",
+        "Peringatan Stres Ganda",
+        "Terdeteksi kombinasi stres lingkungan. Ventilasi & irigasi aktif.",
+    ),
+    "Overwatered": (
+        "linear-gradient(135deg, #164e63 0%, #0e7490 100%)",
+        "#06b6d4",
+        "Peringatan Kelebihan Air",
+        "Kelembapan tanah sangat tinggi. Pompa dikunci mati untuk mencegah busuk akar.",
+    ),
+    "Soil_Out_Of_Pot": (
+        "linear-gradient(135deg, #78350f 0%, #b45309 100%)",
+        "#f59e0b",
+        "Sensor Tanah di Luar Pot",
+        "Probe kelembapan tanah terdeteksi kering ekstrem / terlepas dari media.",
+    ),
+    "SAFE_FALLBACK": (
+        "linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%)",
+        "#ef4444",
+        "Mode Aman (Safe Fallback)",
+        "Koneksi atau data sensor terganggu. Pompa otomatis dimatikan demi keamanan.",
+    ),
+}
+
+
+def inject_custom_css() -> None:
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+        .stApp {
+            background: radial-gradient(circle at 12% 8%, rgba(16, 185, 129, 0.12) 0%, transparent 38%),
+                        radial-gradient(circle at 88% 12%, rgba(59, 130, 246, 0.10) 0%, transparent 36%),
+                        #0b1120;
+            color: #f1f5f9;
+        }
+        .block-container {
+            padding-top: 1.4rem !important;
+            padding-bottom: 2.5rem !important;
+            max-width: 1280px;
+        }
+        #MainMenu, footer { visibility: hidden; }
+        header[data-testid="stHeader"] {
+            background: transparent;
+        }
+
+        /* Sidebar polish */
+        section[data-testid="stSidebar"] {
+            background: #0f172a;
+            border-right: 1px solid rgba(148, 163, 184, 0.14);
+        }
+
+        /* Tabs */
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 8px;
+            background: rgba(15, 23, 42, 0.75);
+            padding: 6px;
+            border-radius: 14px;
+            border: 1px solid rgba(148, 163, 184, 0.16);
+        }
+        .stTabs [data-baseweb="tab"] {
+            border-radius: 10px;
+            padding: 8px 18px;
+            font-weight: 600;
+            color: #94a3b8;
+        }
+        .stTabs [aria-selected="true"] {
+            background: linear-gradient(135deg, #10b981, #059669) !important;
+            color: #ffffff !important;
+        }
+
+        /* Buttons */
+        .stButton > button, .stFormSubmitButton > button, .stDownloadButton > button {
+            border-radius: 12px !important;
+            border: 1px solid rgba(16, 185, 129, 0.35) !important;
+            background: linear-gradient(180deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.98)) !important;
+            color: #f8fafc !important;
+            font-weight: 600 !important;
+            padding: 0.55rem 1rem !important;
+            transition: all 0.2s ease !important;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22) !important;
+        }
+        .stButton > button:hover, .stFormSubmitButton > button:hover, .stDownloadButton > button:hover {
+            border-color: #34d399 !important;
+            background: linear-gradient(135deg, #059669, #047857) !important;
+            transform: translateY(-1px);
+            box-shadow: 0 8px 20px rgba(16, 185, 129, 0.25) !important;
+        }
+
+        /* Hero Top Bar */
+        .gg-hero {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.92) 0%, rgba(6, 78, 59, 0.88) 100%);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(52, 211, 153, 0.24);
+            border-radius: 20px;
+            padding: 20px 26px;
+            color: #f8fafc;
+            margin-bottom: 18px;
+            box-shadow: 0 16px 36px rgba(0, 0, 0, 0.32);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 14px;
+        }
+        .gg-brand {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+        .gg-brand-icon {
+            width: 48px;
+            height: 48px;
+            border-radius: 14px;
+            background: linear-gradient(135deg, #10b981, #059669);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            box-shadow: 0 8px 18px rgba(16, 185, 129, 0.35);
+        }
+        .gg-hero h1 {
+            margin: 0;
+            font-size: 1.55rem;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            color: #ffffff;
+        }
+        .gg-hero p {
+            margin: 3px 0 0 0;
+            font-size: 0.88rem;
+            color: #cbd5e1;
+        }
+        .gg-pills {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .gg-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 13px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+        }
+        .gg-pill-admin { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.45); }
+        .gg-pill-user { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.45); }
+        .gg-pill-ok { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
+        .gg-pill-bad { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+
+        @keyframes ggPulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.45; transform: scale(0.82); }
+        }
+        .gg-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .gg-dot-live { background: #22c55e; animation: ggPulse 1.6s infinite; }
+        .gg-dot-off { background: #ef4444; }
+
+        /* Status Banner */
+        .gg-status-banner {
+            border-radius: 18px;
+            padding: 22px 26px;
+            color: #ffffff;
+            margin-bottom: 18px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 16px;
+        }
+        .gg-status-banner h2 {
+            margin: 8px 0 4px 0;
+            font-size: 1.45rem;
+            font-weight: 800;
+            color: #ffffff;
+        }
+        .gg-status-banner p {
+            margin: 0;
+            font-size: 0.94rem;
+            color: rgba(255, 255, 255, 0.9);
+        }
+        .gg-conf-box {
+            min-width: 170px;
+            background: rgba(15, 23, 42, 0.32);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 14px;
+            padding: 12px 16px;
+        }
+        .gg-conf-label {
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            opacity: 0.85;
+            font-weight: 700;
+        }
+        .gg-conf-val {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 1.4rem;
+            font-weight: 700;
+            margin: 2px 0 6px 0;
+        }
+        .gg-bar-track {
+            width: 100%;
+            height: 7px;
+            background: rgba(255, 255, 255, 0.18);
+            border-radius: 999px;
+            overflow: hidden;
+        }
+        .gg-bar-fill {
+            height: 100%;
+            border-radius: 999px;
+            transition: width 0.4s ease;
+        }
+
+        /* Glass Sensor & Actuator Cards */
+        .gg-card-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 14px;
+            margin: 10px 0 22px 0;
+        }
+        .gg-card {
+            background: linear-gradient(180deg, rgba(30, 41, 59, 0.78) 0%, rgba(15, 23, 42, 0.92) 100%);
+            border: 1px solid rgba(148, 163, 184, 0.18);
+            border-radius: 16px;
+            padding: 18px;
+            box-shadow: 0 8px 22px rgba(0, 0, 0, 0.22);
+            transition: transform 0.2s ease, border-color 0.2s ease;
+        }
+        .gg-card:hover {
+            transform: translateY(-2px);
+            border-color: rgba(52, 211, 153, 0.45);
+        }
+        .gg-card-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .gg-card-label {
+            font-size: 0.78rem;
+            color: #94a3b8;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .gg-icon-badge {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.05rem;
+        }
+        .gg-card-value {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 1.55rem;
+            font-weight: 700;
+            color: #f8fafc;
+            margin-bottom: 8px;
+        }
+        .gg-card-sub {
+            font-size: 0.78rem;
+            color: #94a3b8;
+            margin-top: 7px;
+        }
+        .gg-act-badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 8px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+        }
+        .gg-act-on { background: rgba(16, 185, 129, 0.22); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.45); }
+        .gg-act-off { background: rgba(148, 163, 184, 0.14); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.25); }
+
+        /* Login Card */
+        .gg-login-box {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(6, 78, 59, 0.92) 100%);
+            border: 1px solid rgba(52, 211, 153, 0.28);
+            border-radius: 22px;
+            padding: 32px 28px;
+            color: #f8fafc;
+            text-align: center;
+            margin-top: 1.5rem;
+            margin-bottom: 18px;
+            box-shadow: 0 20px 44px rgba(0, 0, 0, 0.4);
+        }
+        .gg-login-logo {
+            width: 62px;
+            height: 62px;
+            margin: 0 auto 14px auto;
+            border-radius: 18px;
+            background: linear-gradient(135deg, #10b981, #059669);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2rem;
+            box-shadow: 0 10px 24px rgba(16, 185, 129, 0.35);
+        }
+        .gg-login-box h1 {
+            margin: 0;
+            font-size: 1.9rem;
+            font-weight: 800;
+            color: #ffffff;
+        }
+        .gg-login-box p {
+            margin: 8px 0 14px 0;
+            color: #cbd5e1;
+            font-size: 0.94rem;
+        }
+        .gg-feature-chips {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .gg-chip {
+            font-size: 0.75rem;
+            font-weight: 600;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #a7f3d0;
+            border: 1px solid rgba(52, 211, 153, 0.25);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _utc_now() -> datetime:
@@ -92,7 +487,7 @@ class TelemetryState:
 
 
 class DashboardMQTTWorker:
-    """Manages a persistent background paho-mqtt subscription loop."""
+    """Manages a persistent background paho-mqtt subscription & override loop."""
 
     def __init__(
         self,
@@ -125,7 +520,7 @@ class DashboardMQTTWorker:
         try:
             self.client.connect_async(self.broker, self.port, keepalive=60)
             self.client.loop_start()
-        except Exception as exc:  # noqa: BLE001 - surface connection issues in UI
+        except Exception as exc:  # noqa: BLE001
             with self.state.lock:
                 self.state.mqtt_connected = False
                 self.state.mqtt_error = str(exc)
@@ -205,7 +600,6 @@ class DashboardMQTTWorker:
                         "device_id": payload.get("device_id"),
                         "received_at": payload.get("received_at") or now_iso,
                     }
-                    # Enrich the latest sensor point if it has no prediction yet; otherwise append
                     if (
                         self.state.history
                         and self.state.history[-1].get("prediction") is None
@@ -230,6 +624,22 @@ class DashboardMQTTWorker:
 
             elif topic == topic_health:
                 self.state.bridge_health = payload
+
+    def publish_actuator_override(
+        self, ventilation: str, pump: str, reason: str = "admin_manual_override"
+    ) -> bool:
+        """Publish a manual actuator command from the Admin Board."""
+        topic_act = self.topics[2]
+        payload = {
+            "prediction": "Optimal",
+            "ventilation": ventilation,
+            "pump": pump,
+            "safety_override": True,
+            "reason": reason,
+            "timestamp": _utc_now().isoformat(),
+        }
+        info = self.client.publish(topic_act, json.dumps(payload), qos=1)
+        return info.rc == mqtt.MQTT_ERR_SUCCESS
 
     def snapshot(self) -> dict[str, Any]:
         with self.state.lock:
@@ -285,146 +695,266 @@ def get_mqtt_worker(
     )
 
 
-def render_sidebar() -> tuple[str, int, bool, str, str, tuple[str, str, str, str], int]:
-    st.sidebar.header("MQTT Connection")
-    broker = st.sidebar.text_input("Broker", value=DEFAULT_BROKER)
-    port = int(st.sidebar.number_input("Port", min_value=1, max_value=65535, value=DEFAULT_PORT))
-    use_tls = st.sidebar.checkbox("Use TLS", value=DEFAULT_USE_TLS)
-    username = st.sidebar.text_input("Username (optional)", value=DEFAULT_USERNAME)
-    password = st.sidebar.text_input("Password (optional)", value=DEFAULT_PASSWORD, type="password")
+def render_login_screen() -> None:
+    _, center, _ = st.columns([1, 1.4, 1])
+    with center:
+        st.markdown(
+            """
+            <div class="gg-login-box">
+                <div class="gg-login-logo">🌱</div>
+                <h1>GreenhouseGuard</h1>
+                <p>Smart Environment Monitoring, IoT Automation &amp; Gemini Voice Assistant</p>
+                <div class="gg-feature-chips">
+                    <span class="gg-chip">ESP32 + EMQX TLS</span>
+                    <span class="gg-chip">Random Forest AI</span>
+                    <span class="gg-chip">Gemini Direct Audio</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    with st.sidebar.expander("Topics", expanded=False):
-        t_sensors = st.text_input("Sensors topic", value=TOPIC_SENSORS)
-        t_pred = st.text_input("Prediction topic", value=TOPIC_PREDICTION)
-        t_act = st.text_input("Actuator topic", value=TOPIC_ACTUATOR)
-        t_health = st.text_input("Health topic", value=TOPIC_HEALTH)
+        with st.form("login_form"):
+            username = st.text_input("Username", placeholder="admin atau user")
+            password = st.text_input("Password", type="password", placeholder="Masukkan password")
+            submit = st.form_submit_button("Masuk ke Dashboard", use_container_width=True)
 
-    refresh_sec = st.sidebar.slider("Auto-refresh (seconds)", min_value=1, max_value=10, value=2)
+        if submit:
+            account = AUTH_ACCOUNTS.get(username.strip().lower())
+            if account and password == account["password"]:
+                st.session_state["auth_role"] = account["role"]
+                st.session_state["auth_name"] = account["display_name"]
+                st.rerun()
+            else:
+                st.error("Username atau password salah.")
 
-    if st.sidebar.button("Reconnect MQTT"):
-        st.cache_resource.clear()
+        with st.expander("Info Akun Demo (Admin & User)", expanded=False):
+            st.markdown(
+                "- **User (UX Fokus Pemantauan & AI):** `user` / `user123`\n"
+                "- **Admin (Admin Board & Kontrol Penuh):** `admin` / `admin123`"
+            )
+
+
+def render_sidebar(role: str, display_name: str) -> tuple[str, int, bool, str, str, tuple[str, str, str, str], int, str, bool, bool]:
+    st.sidebar.markdown(
+        f"**Akun Aktif:** `{display_name}` (`{role.upper()}`)"
+    )
+    if st.sidebar.button("Logout", use_container_width=True):
+        for k in ("auth_role", "auth_name"):
+            st.session_state.pop(k, None)
         st.rerun()
 
-    return broker, port, use_tls, username, password, (t_sensors, t_pred, t_act, t_health), refresh_sec
+    st.sidebar.divider()
+    refresh_sec = st.sidebar.slider("Auto-refresh (detik)", min_value=1, max_value=10, value=2)
+
+    st.sidebar.header("Suara & Asisten AI")
+    enable_tts = st.sidebar.checkbox("Aktifkan Suara (TTS)", value=True)
+    play_local_speaker = False
+
+    broker = DEFAULT_BROKER
+    port = DEFAULT_PORT
+    use_tls = DEFAULT_USE_TLS
+    username = DEFAULT_USERNAME
+    password = DEFAULT_PASSWORD
+    t_sensors, t_pred, t_act, t_health = TOPIC_SENSORS, TOPIC_PREDICTION, TOPIC_ACTUATOR, TOPIC_HEALTH
+    gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+
+    if role == "admin":
+        gemini_api_key = st.sidebar.text_input(
+            "Gemini API Key",
+            value=gemini_api_key,
+            type="password",
+            help="Dapat juga diset lewat environment variable GEMINI_API_KEY.",
+        )
+        play_local_speaker = st.sidebar.checkbox(
+            "Putar di Speaker Perangkat (Pi/MAX98357A)",
+            value=False,
+        )
+
+        st.sidebar.divider()
+        st.sidebar.header("MQTT Connection (Admin)")
+        broker = st.sidebar.text_input("Broker", value=DEFAULT_BROKER)
+        port = int(st.sidebar.number_input("Port", min_value=1, max_value=65535, value=DEFAULT_PORT))
+        use_tls = st.sidebar.checkbox("Use TLS", value=DEFAULT_USE_TLS)
+        username = st.sidebar.text_input("Username", value=DEFAULT_USERNAME)
+        password = st.sidebar.text_input("Password", value=DEFAULT_PASSWORD, type="password")
+
+        with st.sidebar.expander("Topics", expanded=False):
+            t_sensors = st.text_input("Sensors topic", value=TOPIC_SENSORS)
+            t_pred = st.text_input("Prediction topic", value=TOPIC_PREDICTION)
+            t_act = st.text_input("Actuator topic", value=TOPIC_ACTUATOR)
+            t_health = st.text_input("Health topic", value=TOPIC_HEALTH)
+
+        if st.sidebar.button("Reconnect MQTT", use_container_width=True):
+            st.cache_resource.clear()
+            st.rerun()
+
+    return (
+        broker,
+        port,
+        use_tls,
+        username,
+        password,
+        (t_sensors, t_pred, t_act, t_health),
+        refresh_sec,
+        gemini_api_key,
+        enable_tts,
+        play_local_speaker,
+    )
 
 
-def render_dashboard_body(worker: DashboardMQTTWorker) -> None:
-    snap = worker.snapshot()
+def render_hero_header(role: str, display_name: str, snap: dict[str, Any]) -> None:
+    mqtt_ok = snap["mqtt_connected"]
+    role_cls = "gg-pill-admin" if role == "admin" else "gg-pill-user"
+    conn_cls = "gg-pill-ok" if mqtt_ok else "gg-pill-bad"
+    dot_cls = "gg-dot-live" if mqtt_ok else "gg-dot-off"
+    conn_txt = "MQTT ONLINE" if mqtt_ok else "MQTT OFFLINE"
+
+    st.markdown(
+        f"""
+        <div class="gg-hero">
+            <div class="gg-brand">
+                <div class="gg-brand-icon">🌱</div>
+                <div>
+                    <h1>GreenhouseGuard</h1>
+                    <p>Smart Environment Monitoring, ML Automation &amp; Gemini Voice Assistant</p>
+                </div>
+            </div>
+            <div class="gg-pills">
+                <span class="gg-pill {role_cls}">{html.escape(display_name)}</span>
+                <span class="gg-pill {conn_cls}"><span class="gg-dot {dot_cls}"></span>{conn_txt}</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_live_cards(snap: dict[str, Any]) -> None:
     sensors = snap["latest_sensors"]
     pred = snap["latest_prediction"]
     actuator = snap["latest_actuator"]
-    health = snap["bridge_health"]
-    age_sec = snap["message_age_sec"]
+    act_source = actuator or pred
 
-    # --- System Health Row ---
-    st.subheader("System Health")
-    h1, h2, h3, h4 = st.columns(4)
-
-    mqtt_ok = snap["mqtt_connected"]
-    h1.metric("MQTT Broker", "Connected" if mqtt_ok else "Disconnected")
-
-    bridge_status = (health or {}).get("status", "unknown")
-    model_ver = (health or {}).get("model_version") or (pred or {}).get("model_version") or "-"
-    h2.metric("Inference Bridge", str(bridge_status).upper(), delta=f"Model v{model_ver}")
-
-    sensor_valid = True if pred is None else bool(pred.get("sensor_valid", True))
-    h3.metric("Sensor Data", "Valid" if sensor_valid else "Invalid / Fallback")
-
-    if age_sec is None:
-        h4.metric("Last Message", "Waiting...")
-    else:
-        freshness = "Live" if age_sec <= STALE_THRESHOLD_SEC else "Stale"
-        h4.metric("Last Message", f"{age_sec:.1f}s ago", delta=freshness)
-
-    if snap["mqtt_error"]:
-        st.error(f"MQTT connection error: {snap['mqtt_error']}")
-    elif bridge_status == "offline":
-        st.warning("Python inference bridge is offline — ESP32 should hold safe pump-OFF fallback.")
-    elif age_sec is not None and age_sec > STALE_THRESHOLD_SEC:
-        st.warning(
-            f"No sensor or prediction telemetry received for {age_sec:.1f}s "
-            f"(stale threshold: {STALE_THRESHOLD_SEC:.0f}s)."
+    # Friendly Status Banner
+    if pred:
+        label = str(pred.get("prediction", "Optimal"))
+        conf = pred.get("confidence")
+        conf_pct = round(float(conf) * 100, 1) if conf is not None else 0.0
+        conf_txt = f"{conf_pct:.1f}%" if conf is not None else "N/A"
+        bg, badge, title, desc = STATUS_THEME.get(
+            label,
+            ("linear-gradient(135deg, #334155, #475569)", "#64748b", label, "Status lingkungan terkini."),
         )
-
-    st.divider()
-
-    # --- Live Sensors ---
-    st.subheader("Live Sensor Readings")
-    if sensors is None:
-        st.info(
-            "Waiting for live ESP32 messages on `greenhouse/sensors` or "
-            "`greenhouse/prediction`. Start `backend/mqtt_bridge.py` and power on the ESP32."
+        st.markdown(
+            f"""
+            <div class="gg-status-banner" style="background: {bg};">
+                <div>
+                    <span class="gg-pill" style="background: {badge}; color: #ffffff;">{html.escape(label)}</span>
+                    <h2>{html.escape(title)}</h2>
+                    <p>{html.escape(desc)}</p>
+                </div>
+                <div class="gg-conf-box">
+                    <div class="gg-conf-label">Keyakinan Model AI</div>
+                    <div class="gg-conf-val">{conf_txt}</div>
+                    <div class="gg-bar-track">
+                        <div class="gg-bar-fill" style="width: {min(100.0, max(0.0, conf_pct))}%; background: #ffffff;"></div>
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
     else:
-        s1, s2, s3, s4 = st.columns(4)
-        s1.metric("Temperature", f"{float(sensors['temperature']):.1f} °C")
-        s2.metric("Air Humidity", f"{float(sensors['humidity']):.1f} %")
-        s3.metric("Soil Moisture", f"{int(round(float(sensors['soil_moisture'])))} ADC")
-        s4.metric("Ambient Light", f"{int(round(float(sensors['light'])))} ADC")
+        st.info("Menunggu data sensor & prediksi AI dari ESP32 / simulator...")
 
-    st.divider()
+    # Sensor + Actuator HTML Cards with visual progress bars
+    if sensors:
+        t_val = float(sensors["temperature"])
+        h_val = float(sensors["humidity"])
+        s_val = int(round(float(sensors["soil_moisture"])))
+        l_val = int(round(float(sensors["light"])))
+        temp, hum, soil, light = f"{t_val:.1f} °C", f"{h_val:.1f} %", f"{s_val}", f"{l_val}"
+        t_pct = min(100.0, max(0.0, (t_val / 60.0) * 100.0))
+        h_pct = min(100.0, max(0.0, h_val))
+        s_pct = min(100.0, max(0.0, (s_val / 4095.0) * 100.0))
+        l_pct = min(100.0, max(0.0, (l_val / 4095.0) * 100.0))
+    else:
+        temp = hum = soil = light = "—"
+        t_pct = h_pct = s_pct = l_pct = 0.0
 
-    # --- AI Classification & Actuator Status ---
-    col_ai, col_act = st.columns(2)
+    vent = str((act_source or {}).get("ventilation", "NORMAL"))
+    pump = str((act_source or {}).get("pump", "OFF"))
+    vent_open = vent == "OPEN"
+    pump_on = pump == "ON"
+    vent_txt = "TERBUKA (90°)" if vent_open else "TERTUTUP (0°)"
+    pump_txt = "MENYALA" if pump_on else "MATI"
+    vent_badge = "gg-act-on" if vent_open else "gg-act-off"
+    pump_badge = "gg-act-on" if pump_on else "gg-act-off"
 
-    with col_ai:
-        st.subheader("AI Classification")
-        if pred is None:
-            st.caption("No prediction received yet.")
-        else:
-            label = str(pred.get("prediction", "Unknown"))
-            conf = pred.get("confidence")
-            dash_status = pred.get("dashboard_status", "")
-            color = CLASS_COLORS.get(label, "gray")
+    st.markdown(
+        f"""
+        <div class="gg-card-grid">
+            <div class="gg-card">
+                <div class="gg-card-top">
+                    <span class="gg-card-label">Suhu Udara</span>
+                    <span class="gg-icon-badge" style="background: rgba(249, 115, 22, 0.18);">🌡️</span>
+                </div>
+                <div class="gg-card-value">{temp}</div>
+                <div class="gg-bar-track"><div class="gg-bar-fill" style="width:{t_pct:.0f}%; background:#f97316;"></div></div>
+                <div class="gg-card-sub">DHT11/DHT22 • Skala 0–60 °C</div>
+            </div>
+            <div class="gg-card">
+                <div class="gg-card-top">
+                    <span class="gg-card-label">Kelembapan Udara</span>
+                    <span class="gg-icon-badge" style="background: rgba(59, 130, 246, 0.18);">💧</span>
+                </div>
+                <div class="gg-card-value">{hum}</div>
+                <div class="gg-bar-track"><div class="gg-bar-fill" style="width:{h_pct:.0f}%; background:#3b82f6;"></div></div>
+                <div class="gg-card-sub">Relative Humidity • 0–100%</div>
+            </div>
+            <div class="gg-card">
+                <div class="gg-card-top">
+                    <span class="gg-card-label">Kelembapan Tanah</span>
+                    <span class="gg-icon-badge" style="background: rgba(16, 185, 129, 0.18);">🪴</span>
+                </div>
+                <div class="gg-card-value">{soil} <span style="font-size:0.8rem;color:#94a3b8;">ADC</span></div>
+                <div class="gg-bar-track"><div class="gg-bar-fill" style="width:{s_pct:.0f}%; background:#10b981;"></div></div>
+                <div class="gg-card-sub">0 = Basah • 4095 = Kering</div>
+            </div>
+            <div class="gg-card">
+                <div class="gg-card-top">
+                    <span class="gg-card-label">Intensitas Cahaya</span>
+                    <span class="gg-icon-badge" style="background: rgba(234, 179, 8, 0.18);">☀️</span>
+                </div>
+                <div class="gg-card-value">{light} <span style="font-size:0.8rem;color:#94a3b8;">ADC</span></div>
+                <div class="gg-bar-track"><div class="gg-bar-fill" style="width:{l_pct:.0f}%; background:#eab308;"></div></div>
+                <div class="gg-card-sub">0 = Terang • 4095 = Gelap</div>
+            </div>
+            <div class="gg-card">
+                <div class="gg-card-top">
+                    <span class="gg-card-label">Ventilasi Servo</span>
+                    <span class="gg-icon-badge" style="background: rgba(139, 92, 246, 0.18);">🪟</span>
+                </div>
+                <div style="margin: 6px 0 10px 0;"><span class="gg-act-badge {vent_badge}">{vent_txt}</span></div>
+                <div class="gg-card-sub">GPIO 18 • 360° Servo</div>
+            </div>
+            <div class="gg-card">
+                <div class="gg-card-top">
+                    <span class="gg-card-label">Pompa Irigasi</span>
+                    <span class="gg-icon-badge" style="background: rgba(6, 182, 212, 0.18);">🚿</span>
+                </div>
+                <div style="margin: 6px 0 10px 0;"><span class="gg-act-badge {pump_badge}">{pump_txt}</span></div>
+                <div class="gg-card-sub">GPIO 23 • Batas Aman 10 dtk</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-            conf_str = f"{float(conf) * 100:.1f}%" if conf is not None else "N/A"
-            st.markdown(f"### :{color}[{label}]")
-            st.write(f"**Confidence:** {conf_str}" + (f" — {dash_status}" if dash_status else ""))
-
-            if not pred.get("sensor_valid", True) and pred.get("error"):
-                st.error(f"Sensor validation error: {pred['error']}")
-
-            probs = pred.get("probabilities")
-            if isinstance(probs, dict) and probs:
-                prob_df = (
-                    pd.DataFrame(
-                        {"Class": list(probs.keys()), "Probability": list(probs.values())}
-                    )
-                    .sort_values("Probability", ascending=False)
-                    .set_index("Class")
-                )
-                st.bar_chart(prob_df)
-
-    with col_act:
-        st.subheader("Actuator Status")
-        act_source = actuator or pred
-        if act_source is None:
-            st.caption("No actuator state received yet.")
-        else:
-            vent = str(act_source.get("ventilation", "NORMAL"))
-            pump = str(act_source.get("pump", "OFF"))
-            a1, a2 = st.columns(2)
-            a1.metric("Ventilation Flap", vent)
-            a2.metric("Water Pump", pump)
-
-            if act_source.get("safety_override"):
-                st.warning(
-                    f"Safety override active: `{act_source.get('reason', 'unknown')}`"
-                )
-            elif act_source.get("reason"):
-                st.caption(f"Command reason: `{act_source['reason']}`")
-
-            if act_source.get("timestamp"):
-                st.caption(f"Updated (UTC): `{act_source['timestamp']}`")
-
-    st.divider()
-
-    # --- Historical Time-Series Charts ---
-    st.subheader("Historical Sensor Trends")
+    # Historical Charts
     history = snap["history"]
-    if not history:
-        st.caption("Historical charts will appear once telemetry arrives.")
-    else:
+    if history:
         hist_df = pd.DataFrame(history)
         hist_df["timestamp"] = pd.to_datetime(hist_df["timestamp"], errors="coerce")
         hist_df = hist_df.dropna(subset=["timestamp"]).sort_values("timestamp")
@@ -432,30 +962,226 @@ def render_dashboard_body(worker: DashboardMQTTWorker) -> None:
 
         c1, c2 = st.columns(2)
         with c1:
-            st.markdown("**Temperature (°C) & Humidity (%)**")
+            st.markdown("**Tren Suhu (°C) & Kelembapan Udara (%)**")
             st.line_chart(chart_df[["temperature", "humidity"]])
         with c2:
-            st.markdown("**Soil Moisture & Light (12-bit ADC)**")
+            st.markdown("**Tren Kelembapan Tanah & Cahaya (ADC)**")
             st.line_chart(chart_df[["soil_moisture", "light"]])
 
-        with st.expander("Recent Readings & Predictions", expanded=False):
-            st.dataframe(
-                hist_df.sort_values("timestamp", ascending=False).head(50),
-                use_container_width=True,
-                hide_index=True,
+
+def render_admin_board(worker: DashboardMQTTWorker) -> None:
+    snap = worker.snapshot()
+    pred = snap["latest_prediction"]
+    actuator = snap["latest_actuator"]
+    health = snap["bridge_health"]
+    age_sec = snap["message_age_sec"]
+
+    st.subheader("🛠️ Admin Control & Diagnostics Board")
+
+    # 1. System Health Metrics
+    h1, h2, h3, h4 = st.columns(4)
+    h1.metric("MQTT Broker", "Connected" if snap["mqtt_connected"] else "Disconnected")
+    bridge_status = (health or {}).get("status", "unknown")
+    model_ver = (health or {}).get("model_version") or (pred or {}).get("model_version") or "-"
+    h2.metric("Inference Bridge", str(bridge_status).upper(), delta=f"Model v{model_ver}")
+    sensor_valid = True if pred is None else bool(pred.get("sensor_valid", True))
+    h3.metric("Sensor Validation", "Valid" if sensor_valid else "Invalid / Fallback")
+    h4.metric("Last Telemetry", "Waiting..." if age_sec is None else f"{age_sec:.1f}s ago")
+
+    if snap["mqtt_error"]:
+        st.error(f"MQTT Error: {snap['mqtt_error']}")
+
+    # 2. Manual Actuator Override via MQTT
+    st.markdown("**Kontrol Manual Aktuator (Kirim Perintah MQTT ke ESP32):**")
+    o1, o2, o3, o4 = st.columns(4)
+    if o1.button("🔓 Buka Ventilasi (OPEN)", use_container_width=True):
+        cur_pump = (actuator or pred or {}).get("pump", "OFF")
+        worker.publish_actuator_override("OPEN", cur_pump)
+        st.toast("Perintah OPEN dikirim ke ESP32!", icon="🪟")
+    if o2.button("🔒 Tutup Ventilasi (NORMAL)", use_container_width=True):
+        cur_pump = (actuator or pred or {}).get("pump", "OFF")
+        worker.publish_actuator_override("NORMAL", cur_pump)
+        st.toast("Perintah NORMAL dikirim ke ESP32!", icon="🪟")
+    if o3.button("💧 Nyalakan Pompa (ON)", use_container_width=True):
+        cur_vent = (actuator or pred or {}).get("ventilation", "NORMAL")
+        worker.publish_actuator_override(cur_vent, "ON")
+        st.toast("Perintah Pompa ON dikirim ke ESP32!", icon="🚿")
+    if o4.button("🛑 Matikan Pompa (OFF)", use_container_width=True):
+        cur_vent = (actuator or pred or {}).get("ventilation", "NORMAL")
+        worker.publish_actuator_override(cur_vent, "OFF")
+        st.toast("Perintah Pompa OFF dikirim ke ESP32!", icon="🛑")
+
+    # 3. ML Class Probabilities & Telemetry Logs
+    col_prob, col_log = st.columns([1, 1.4])
+    with col_prob:
+        st.markdown("**Distribusi Probabilitas RandomForest:**")
+        probs = (pred or {}).get("probabilities")
+        if isinstance(probs, dict) and probs:
+            prob_df = (
+                pd.DataFrame({"Class": list(probs.keys()), "Probability": list(probs.values())})
+                .sort_values("Probability", ascending=False)
+                .set_index("Class")
             )
+            st.bar_chart(prob_df)
+        else:
+            st.caption("Belum ada probabilitas prediksi.")
+
+    with col_log:
+        st.markdown("**Log Telemetry Terbaru & Ekspor CSV:**")
+        history = snap["history"]
+        if history:
+            hist_df = pd.DataFrame(history).sort_values("timestamp", ascending=False)
+            st.dataframe(hist_df.head(20), use_container_width=True, hide_index=True)
+            st.download_button(
+                "⬇️ Download Log Telemetry (.csv)",
+                data=hist_df.to_csv(index=False).encode("utf-8"),
+                file_name="greenhouse_live_log.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        else:
+            st.caption("Belum ada log telemetry.")
+
+
+def render_ai_assistant(
+    worker: DashboardMQTTWorker,
+    gemini_api_key: str,
+    enable_tts: bool,
+    play_local_speaker: bool,
+) -> None:
+    st.divider()
+    st.subheader("🤖 AI Agronomist & Voice Assistant (Gemini)")
+    st.caption(
+        f"Model: `{DEFAULT_GEMINI_MODEL}` | RandomForest tetap mengendalikan servo & pompa; "
+        "Gemini membantu menjelaskan kondisi, saran perawatan, dan interaksi suara."
+    )
+
+    if "ai_answer" not in st.session_state:
+        st.session_state["ai_answer"] = None
+    if "ai_audio" not in st.session_state:
+        st.session_state["ai_audio"] = None
+    if "ai_question_label" not in st.session_state:
+        st.session_state["ai_question_label"] = None
+
+    snap = worker.snapshot()
+    context = build_greenhouse_context(
+        sensors=snap["latest_sensors"],
+        prediction=snap["latest_prediction"],
+        actuator=snap["latest_actuator"],
+        history=snap["history"],
+    )
+
+    st.markdown("**5 Pertanyaan Cepat (Tap untuk Tanya):**")
+    selected_question: str | None = None
+    btn_cols = st.columns(2)
+    for idx, (btn_label, full_q) in enumerate(TEMPLATE_QUESTIONS):
+        with btn_cols[idx % 2]:
+            if st.button(btn_label, key=f"tpl_q_{idx}", use_container_width=True):
+                selected_question = full_q
+
+    st.markdown("**Tanya Langsung Lewat Suara (Direct Audio ke Gemini):**")
+    recorded_audio = st.audio_input("Tekan ikon mikrofon untuk merekam pertanyaan", key="voice_prompt")
+
+    with st.form("custom_ai_form", clear_on_submit=True):
+        custom_q = st.text_input("Atau ketik pertanyaan lain:", placeholder="Contoh: Apakah suhu sekarang aman untuk selada?")
+        submitted = st.form_submit_button("Kirim Pertanyaan", use_container_width=True)
+        if submitted and custom_q.strip():
+            selected_question = custom_q.strip()
+
+    if selected_question:
+        with st.spinner("Menghubungi Gemini AI..."):
+            try:
+                answer = ask_gemini_text(selected_question, context, api_key=gemini_api_key)
+                st.session_state["ai_question_label"] = selected_question
+                st.session_state["ai_answer"] = answer
+                if enable_tts and answer:
+                    mp3_bytes = synthesize_speech_mp3(answer)
+                    st.session_state["ai_audio"] = mp3_bytes
+                    if play_local_speaker:
+                        ok, msg = play_audio_on_device(mp3_bytes)
+                        st.toast(msg, icon="🔊" if ok else "ℹ️")
+                else:
+                    st.session_state["ai_audio"] = None
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Gagal memproses Gemini API: {exc}")
+
+    elif recorded_audio is not None:
+        audio_bytes = recorded_audio.getvalue()
+        audio_sig = hash(audio_bytes)
+        if st.session_state.get("last_audio_sig") != audio_sig and audio_bytes:
+            st.session_state["last_audio_sig"] = audio_sig
+            with st.spinner("Mengirim audio langsung ke Gemini (Direct Audio)..."):
+                try:
+                    mime_type = getattr(recorded_audio, "type", None) or "audio/wav"
+                    answer = ask_gemini_audio(audio_bytes, mime_type, context, api_key=gemini_api_key)
+                    st.session_state["ai_question_label"] = "Pertanyaan Suara (Direct Audio)"
+                    st.session_state["ai_answer"] = answer
+                    if enable_tts and answer:
+                        mp3_bytes = synthesize_speech_mp3(answer)
+                        st.session_state["ai_audio"] = mp3_bytes
+                        if play_local_speaker:
+                            ok, msg = play_audio_on_device(mp3_bytes)
+                            st.toast(msg, icon="🔊" if ok else "ℹ️")
+                    else:
+                        st.session_state["ai_audio"] = None
+                except Exception as exc:  # noqa: BLE001
+                    st.error(f"Gagal memproses Direct Audio Gemini: {exc}")
+
+    if st.session_state["ai_answer"]:
+        if st.session_state["ai_question_label"]:
+            st.caption(f"Pertanyaan: *{st.session_state['ai_question_label']}*")
+        st.success(st.session_state["ai_answer"])
+        if st.session_state["ai_audio"]:
+            st.audio(st.session_state["ai_audio"], format="audio/mp3", autoplay=True)
 
 
 def main() -> None:
-    st.title("GreenhouseGuard — Smart Greenhouse Monitor")
-    broker, port, use_tls, username, password, topics, refresh_sec = render_sidebar()
+    inject_custom_css()
+
+    role = st.session_state.get("auth_role")
+    display_name = st.session_state.get("auth_name", "Guest")
+    if role not in {"admin", "user"}:
+        render_login_screen()
+        return
+
+    (
+        broker,
+        port,
+        use_tls,
+        username,
+        password,
+        topics,
+        refresh_sec,
+        gemini_api_key,
+        enable_tts,
+        play_local_speaker,
+    ) = render_sidebar(role, display_name)
+
     worker = get_mqtt_worker(broker, port, use_tls, username, password, topics)
 
-    @st.fragment(run_every=refresh_sec)
-    def _live_panel() -> None:
-        render_dashboard_body(worker)
+    if role == "admin":
+        tab_monitor, tab_admin = st.tabs(["📊 Live Monitor & AI", "🛠️ Admin Board"])
+        with tab_monitor:
+            @st.fragment(run_every=refresh_sec)
+            def _live_admin_monitor() -> None:
+                snap = worker.snapshot()
+                render_hero_header(role, display_name, snap)
+                render_live_cards(snap)
 
-    _live_panel()
+            _live_admin_monitor()
+            render_ai_assistant(worker, gemini_api_key, enable_tts, play_local_speaker)
+
+        with tab_admin:
+            render_admin_board(worker)
+    else:
+        @st.fragment(run_every=refresh_sec)
+        def _live_user_monitor() -> None:
+            snap = worker.snapshot()
+            render_hero_header(role, display_name, snap)
+            render_live_cards(snap)
+
+        _live_user_monitor()
+        render_ai_assistant(worker, gemini_api_key, enable_tts, play_local_speaker)
 
 
 if __name__ == "__main__":

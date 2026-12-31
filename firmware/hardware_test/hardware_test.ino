@@ -152,7 +152,7 @@ void testServo() {
 void testPump() {
   Serial.println(F("\n[TEST 5] Testing Pump Relay (GPIO 23) for 2 seconds..."));
   writePumpPin(true);
-  delay(2000);
+  delay(5000);
   writePumpPin(false);
   Serial.println(F("  Pump OFF. Relay test complete."));
 }
