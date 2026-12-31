@@ -27,6 +27,7 @@ from typing import Any
 import paho.mqtt.client as mqtt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -51,28 +52,40 @@ st.set_page_config(
     layout="wide",
 )
 
-DEFAULT_BROKER = os.getenv("MQTT_BROKER", str(_MQTT_DEFAULTS["broker"]))
-DEFAULT_PORT = int(os.getenv("MQTT_PORT", str(_MQTT_DEFAULTS["port"])))
-DEFAULT_USE_TLS = os.getenv("MQTT_USE_TLS", str(_MQTT_DEFAULTS["use_tls"])).lower() in {"1", "true", "yes"}
-DEFAULT_USERNAME = os.getenv("MQTT_USERNAME") or str(_MQTT_DEFAULTS.get("username") or "")
-DEFAULT_PASSWORD = os.getenv("MQTT_PASSWORD") or str(_MQTT_DEFAULTS.get("password") or "")
+def _get_secret_or_env(key: str, default: str = "") -> str:
+    env_val = os.getenv(key)
+    if env_val is not None and env_val != "":
+        return env_val
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    return default
 
-TOPIC_SENSORS = os.getenv("MQTT_TOPIC_SENSORS", str(_MQTT_DEFAULTS["topic_sensors"]))
-TOPIC_PREDICTION = os.getenv("MQTT_TOPIC_PREDICTION", str(_MQTT_DEFAULTS["topic_prediction"]))
-TOPIC_ACTUATOR = os.getenv("MQTT_TOPIC_ACTUATOR", str(_MQTT_DEFAULTS["topic_actuator"]))
-TOPIC_HEALTH = os.getenv("MQTT_TOPIC_HEALTH", str(_MQTT_DEFAULTS["topic_health"]))
 
-STALE_THRESHOLD_SEC = float(os.getenv("SENSOR_STALE_TIMEOUT_SEC", "15.0"))
+DEFAULT_BROKER = _get_secret_or_env("MQTT_BROKER", str(_MQTT_DEFAULTS["broker"]))
+DEFAULT_PORT = int(_get_secret_or_env("MQTT_PORT", str(_MQTT_DEFAULTS["port"])))
+DEFAULT_USE_TLS = _get_secret_or_env("MQTT_USE_TLS", str(_MQTT_DEFAULTS["use_tls"])).lower() in {"1", "true", "yes"}
+DEFAULT_USERNAME = _get_secret_or_env("MQTT_USERNAME", str(_MQTT_DEFAULTS.get("username") or ""))
+DEFAULT_PASSWORD = _get_secret_or_env("MQTT_PASSWORD", str(_MQTT_DEFAULTS.get("password") or ""))
 
-# Demo / configurable role credentials (override via environment variables in production)
+TOPIC_SENSORS = _get_secret_or_env("MQTT_TOPIC_SENSORS", str(_MQTT_DEFAULTS["topic_sensors"]))
+TOPIC_PREDICTION = _get_secret_or_env("MQTT_TOPIC_PREDICTION", str(_MQTT_DEFAULTS["topic_prediction"]))
+TOPIC_ACTUATOR = _get_secret_or_env("MQTT_TOPIC_ACTUATOR", str(_MQTT_DEFAULTS["topic_actuator"]))
+TOPIC_HEALTH = _get_secret_or_env("MQTT_TOPIC_HEALTH", str(_MQTT_DEFAULTS["topic_health"]))
+
+STALE_THRESHOLD_SEC = float(_get_secret_or_env("SENSOR_STALE_TIMEOUT_SEC", "15.0"))
+
+# Demo / configurable role credentials (override via env vars or st.secrets)
 AUTH_ACCOUNTS: dict[str, dict[str, str]] = {
     "admin": {
-        "password": os.getenv("DASHBOARD_ADMIN_PASS", "admin123"),
+        "password": _get_secret_or_env("DASHBOARD_ADMIN_PASS", "admin123"),
         "role": "admin",
         "display_name": "Administrator",
     },
     "user": {
-        "password": os.getenv("DASHBOARD_USER_PASS", "user123"),
+        "password": _get_secret_or_env("DASHBOARD_USER_PASS", "user123"),
         "role": "user",
         "display_name": "Petani / User",
     },
@@ -129,6 +142,53 @@ STATUS_THEME: dict[str, tuple[str, str, str, str]] = {
         "Koneksi atau data sensor terganggu. Pompa otomatis dimatikan demi keamanan.",
     ),
 }
+
+
+def inject_pwa_support() -> None:
+    """Inject PWA manifest, mobile meta tags, and service worker registration."""
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            const head = doc.head;
+            if (!head.querySelector('link[rel="manifest"]')) {
+                const manifest = doc.createElement('link');
+                manifest.rel = 'manifest';
+                manifest.href = '/app/static/manifest.json';
+                head.appendChild(manifest);
+            }
+            const metas = [
+                ['theme-color', '#10b981'],
+                ['apple-mobile-web-app-capable', 'yes'],
+                ['apple-mobile-web-app-status-bar-style', 'black-translucent'],
+                ['apple-mobile-web-app-title', 'GreenhouseGuard'],
+                ['mobile-web-app-capable', 'yes']
+            ];
+            metas.forEach(([name, content]) => {
+                if (!head.querySelector(`meta[name="${name}"]`)) {
+                    const m = doc.createElement('meta');
+                    m.name = name;
+                    m.content = content;
+                    head.appendChild(m);
+                }
+            });
+            if (!head.querySelector('link[rel="apple-touch-icon"]')) {
+                const icon = doc.createElement('link');
+                icon.rel = 'apple-touch-icon';
+                icon.href = '/app/static/icon-192.png';
+                head.appendChild(icon);
+            }
+            if ('serviceWorker' in window.parent.navigator) {
+                window.parent.navigator.serviceWorker
+                    .register('/app/static/sw.js', { scope: '/' })
+                    .catch(() => {});
+            }
+        })();
+        </script>
+        """,
+        height=0,
+    )
 
 
 def inject_custom_css() -> None:
@@ -757,7 +817,7 @@ def render_sidebar(role: str, display_name: str) -> tuple[str, int, bool, str, s
     username = DEFAULT_USERNAME
     password = DEFAULT_PASSWORD
     t_sensors, t_pred, t_act, t_health = TOPIC_SENSORS, TOPIC_PREDICTION, TOPIC_ACTUATOR, TOPIC_HEALTH
-    gemini_api_key = os.getenv("GEMINI_API_KEY", "")
+    gemini_api_key = _get_secret_or_env("GEMINI_API_KEY", "")
 
     if role == "admin":
         gemini_api_key = st.sidebar.text_input(
@@ -1136,6 +1196,7 @@ def render_ai_assistant(
 
 
 def main() -> None:
+    inject_pwa_support()
     inject_custom_css()
 
     role = st.session_state.get("auth_role")
