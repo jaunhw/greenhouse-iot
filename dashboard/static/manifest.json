@@ -1,11 +1,11 @@
 {
-  "name": "GreenhouseGuard Smart Monitor",
-  "short_name": "GreenhouseGuard",
-  "description": "Smart Environment IoT Monitoring, Random Forest ML & Gemini Voice Assistant",
+  "name": "Lumen — Smart Greenhouse",
+  "short_name": "Lumen",
+  "description": "Lumen Smart Greenhouse Monitoring, Machine Learning Automation & AI Voice Assistant",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0b1120",
+  "background_color": "#090d16",
   "theme_color": "#10b981",
   "icons": [
     {

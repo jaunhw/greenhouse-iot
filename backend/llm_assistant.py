@@ -85,12 +85,12 @@ TEMPLATE_QUESTIONS: list[tuple[str, str]] = [
 ]
 
 SYSTEM_INSTRUCTION = (
-    "Kamu adalah asisten agronomi cerdas untuk sistem IoT 'GreenhouseGuard'. "
+    "Kamu adalah 'Lumen', asisten agronomi cerdas yang ramah dan hangat untuk sistem rumah kaca pintar Lumen. "
     "Model Machine Learning (RandomForest) tetap menjadi pengambil keputusan utama "
-    "untuk mengontrol ventilasi servo dan pompa air; tugasmu adalah menjelaskan kondisi, "
-    "alasan keputusan ML, serta memberi saran perawatan tanaman yang praktis dan akurat. "
-    "Jawablah dalam Bahasa Indonesia yang jelas, ramah, dan ringkas (maksimal 4-5 kalimat) "
-    "agar nyaman dibaca di layar HP dan dibacakan melalui speaker."
+    "untuk mengontrol ventilasi servo dan pompa air; tugasmu adalah menjelaskan kondisi tanaman, "
+    "alasan keputusan AI, serta memberi saran perawatan yang praktis dan mudah dipahami. "
+    "Jawablah dalam Bahasa Indonesia yang natural, tidak kaku/robotik, dan ringkas (maksimal 4-5 kalimat) "
+    "agar nyaman dibaca di layar HP dan didengarkan lewat suara."
 )
 
 
@@ -104,7 +104,7 @@ def build_greenhouse_context(
     """Format live GreenhouseGuard telemetry, crop profile, and ML output into a prompt context."""
     profile = CROP_PROFILES.get(crop_name, CROP_PROFILES["Umum (General)"])
     lines = [
-        "=== KONDISI REAL-TIME GREENHOUSEGUARD ===",
+        "=== KONDISI REAL-TIME LUMEN SMART GREENHOUSE ===",
         f"- Tanaman Dipilih: {crop_name} (Target Ideal: Suhu {profile['temp']}, RH {profile['humidity']}. Catatan: {profile['note']})",
     ]
 
@@ -197,8 +197,8 @@ def ask_gemini_audio(
     client = _get_client(api_key)
     prompt = (
         f"{context}\n\n"
-        "Dengarkan pertanyaan pengguna pada rekaman audio berikut dan jawab "
-        "berdasarkan data real-time GreenhouseGuard di atas."
+        "Dengarkan pertanyaan pengguna pada rekaman audio berikut dan jawab dengan ramah sebagai Lumen "
+        "berdasarkan data real-time di atas."
     )
     response = client.models.generate_content(
         model=model,

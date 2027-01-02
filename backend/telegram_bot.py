@@ -1,23 +1,11 @@
-r"""Telegram Bot for GreenhouseGuard live status, alerts, and Gemini Q&A.
+r"""Lumen Telegram Bot — Smart Greenhouse live status, alerts, and Gemini Q&A.
 
-Subscribes to the same MQTT broker (via mqtt_config.json) as mqtt_bridge.py
-and dashboard/app.py, and lets anyone check greenhouse status or ask questions
-from Telegram.
-
-Setup:
-  1. Create a bot via @BotFather on Telegram and copy the Bot Token.
-  2. Set environment variables (PowerShell):
-       $env:TELEGRAM_BOT_TOKEN="123456:ABC-..."
-       $env:GEMINI_API_KEY="AIza..."   # optional, for AI Q&A
-  3. Run:
-       .\.venv\Scripts\python.exe backend/telegram_bot.py
-
-Commands in Telegram:
-  /start, /help   Show menu
-  /status         Show latest sensors, ML prediction, and actuator state
-  /alert_on       Enable automatic stress/fallback notifications
-  /alert_off      Disable automatic notifications
-  <any message>   Ask Gemini AI about current greenhouse condition
+Features:
+  - Warm, human-friendly Lumen chat UI with Interactive Inline Keyboard Buttons
+  - Human-readable sensor values (Soil % & Light level) alongside raw data
+  - Automatic stress/fallback push alerts (/alert_on, /alert_off)
+  - Direct Gemini AI Q&A about live greenhouse conditions
+  - Auto-registers bot commands & description on startup
 """
 
 from __future__ import annotations
@@ -46,7 +34,7 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
-logger = logging.getLogger("greenhouse.telegram_bot")
+logger = logging.getLogger("lumen.telegram_bot")
 
 ALERT_LABELS = {
     "Heat_Stress",
@@ -57,6 +45,47 @@ ALERT_LABELS = {
     "SAFE_FALLBACK",
 }
 ALERT_COOLDOWN_SEC = 60.0
+
+FRIENDLY_STATUS: dict[str, tuple[str, str]] = {
+    "Optimal": ("🟢", "Kondisi Optimal — Semua parameter ideal"),
+    "Heat_Stress": ("🟠", "Suhu Tinggi — Ventilasi dibuka otomatis"),
+    "Water_Stress": ("🔵", "Tanah Kering — Irigasi diaktifkan"),
+    "Low_Light": ("🟣", "Cahaya Rendah — Ruang cenderung gelap"),
+    "Multiple_Stress": ("🔴", "Stres Ganda — Ventilasi & irigasi aktif"),
+    "Overwatered": ("💧", "Kelebihan Air — Pompa dikunci aman"),
+    "Soil_Out_Of_Pot": ("⚠️", "Probe Tanah Terlepas — Cek sensor tanah"),
+    "SAFE_FALLBACK": ("🛡️", "Mode Aman — Pompa dimatikan otomatis"),
+}
+
+
+def main_menu_keyboard() -> dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "📊 Cek Kondisi Sekarang", "callback_data": "cmd_status"},
+                {"text": "💡 Saran Perawatan AI", "callback_data": "cmd_advice"},
+            ],
+            [
+                {"text": "🔔 Aktifkan Alert", "callback_data": "cmd_alert_on"},
+                {"text": "🔇 Matikan Alert", "callback_data": "cmd_alert_off"},
+            ],
+        ]
+    }
+
+
+def _soil_pct(adc: float) -> int:
+    # 4095 = dry (0%), ~800 = wet (100%)
+    pct = ((4095.0 - adc) / (4095.0 - 800.0)) * 100.0
+    return int(max(0, min(100, round(pct))))
+
+
+def _light_label(adc: float) -> str:
+    pct = int(max(0, min(100, round(((4095.0 - adc) / 4095.0) * 100.0))))
+    if pct >= 70:
+        return f"Terang ({pct}%)"
+    if pct >= 30:
+        return f"Redup ({pct}%)"
+    return f"Gelap ({pct}%)"
 
 
 class GreenhouseState:
@@ -80,31 +109,41 @@ class GreenhouseState:
             act = dict(self.actuator) if self.actuator else None
             connected = self.mqtt_connected
 
-        lines = ["🌱 *GreenhouseGuard — Status Terkini*"]
-        lines.append(f"• MQTT: `{'Connected' if connected else 'Disconnected'}`")
-
-        if sensors:
-            lines.append(
-                f"• Suhu: *{sensors.get('temperature')} °C*\n"
-                f"• Kelembapan Udara: *{sensors.get('humidity')} %*\n"
-                f"• Kelembapan Tanah: *{sensors.get('soil_moisture')} ADC*\n"
-                f"• Cahaya: *{sensors.get('light')} ADC*"
-            )
-        else:
-            lines.append("• Sensor: _Menunggu data dari ESP32/simulator..._")
+        conn_badge = "🟢 Online" if connected else "🔴 Offline"
+        lines = [f"🌿 *Lumen Smart Greenhouse*  ({conn_badge})", "━━━━━━━━━━━━━━━━━━"]
 
         if pred:
+            label = str(pred.get("prediction", "Optimal"))
+            icon, desc = FRIENDLY_STATUS.get(label, ("🌱", label))
             conf = pred.get("confidence")
-            conf_str = f" ({float(conf) * 100:.1f}%)" if conf is not None else ""
-            lines.append(f"• Prediksi AI (RF): *{pred.get('prediction')}*{conf_str}")
+            conf_str = f" • Keyakinan `{float(conf) * 100:.0f}%`" if conf is not None else ""
+            lines.append(f"{icon} *{desc}*{conf_str}\n")
+
+        if sensors:
+            t = float(sensors.get("temperature", 0))
+            h = float(sensors.get("humidity", 0))
+            s = float(sensors.get("soil_moisture", 0))
+            l = float(sensors.get("light", 0))
+            lines.append(
+                f"🌡️ *Suhu Udara:* `{t:.1f} °C`\n"
+                f"💧 *Kelembapan Udara:* `{h:.1f} %`\n"
+                f"🪴 *Kelembapan Tanah:* `{_soil_pct(s)}%` _(ADC {int(s)})_\n"
+                f"☀️ *Pencahayaan:* `{_light_label(l)}`"
+            )
+        else:
+            lines.append("⏳ _Menunggu pembacaan sensor dari ESP32..._")
 
         act_src = act or pred
         if act_src:
+            vent = "Terbuka (90°)" if act_src.get("ventilation") == "OPEN" else "Tertutup (0°)"
+            pump = "Menyala 🚿" if act_src.get("pump") == "ON" else "Mati"
             lines.append(
-                f"• Ventilasi Servo: `{act_src.get('ventilation', 'NORMAL')}`\n"
-                f"• Pompa Air: `{act_src.get('pump', 'OFF')}`"
+                "\n⚙️ *Status Perangkat*\n"
+                f"• Ventilasi Servo: `{vent}`\n"
+                f"• Pompa Irigasi: `{pump}`"
             )
 
+        lines.append("\n💬 _Ketik pertanyaan apa saja untuk bertanya langsung ke Lumen AI._")
         return "\n".join(lines)
 
 
@@ -118,22 +157,67 @@ def _create_mqtt_client(client_id: str) -> mqtt.Client:
 
 
 def send_telegram_message(
-    token: str, chat_id: int, text: str, parse_mode: str | None = "Markdown"
+    token: str,
+    chat_id: int,
+    text: str,
+    parse_mode: str | None = "Markdown",
+    reply_markup: dict[str, Any] | None = None,
 ) -> None:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
     if parse_mode:
         payload["parse_mode"] = parse_mode
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     try:
         resp = requests.post(url, json=payload, timeout=15)
         if not resp.ok and parse_mode:
-            # Retry as plain text if Markdown formatting fails
-            requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=15)
+            fallback = {"chat_id": chat_id, "text": text}
+            if reply_markup:
+                fallback["reply_markup"] = reply_markup
+            requests.post(url, json=fallback, timeout=15)
     except requests.RequestException as exc:
         logger.warning("Failed to send Telegram message: %s", exc)
 
 
+def answer_callback_query(token: str, callback_id: str) -> None:
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/answerCallbackQuery",
+            json={"callback_query_id": callback_id},
+            timeout=10,
+        )
+    except requests.RequestException:
+        pass
+
+
+def configure_bot_profile(token: str) -> None:
+    """Register friendly Telegram commands & description on startup."""
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/setMyCommands",
+            json={
+                "commands": [
+                    {"command": "start", "description": "Buka menu utama Lumen"},
+                    {"command": "status", "description": "Cek suhu, tanah, cahaya & aktuator"},
+                    {"command": "alert_on", "description": "Aktifkan notifikasi otomatis"},
+                    {"command": "alert_off", "description": "Matikan notifikasi otomatis"},
+                ]
+            },
+            timeout=10,
+        )
+        requests.post(
+            f"https://api.telegram.org/bot{token}/setMyShortDescription",
+            json={"short_description": "Lumen — Asisten & pemantau rumah kaca pintar berbasis IoT, Random Forest, dan Gemini AI."},
+            timeout=10,
+        )
+    except requests.RequestException:
+        pass
+
+
 def start_mqtt_listener(state: GreenhouseState, token: str) -> mqtt.Client:
+    configure_bot_profile(token)
+
     cfg = load_mqtt_config()
     broker = str(cfg["broker"])
     port = int(cfg["port"])
@@ -146,7 +230,7 @@ def start_mqtt_listener(state: GreenhouseState, token: str) -> mqtt.Client:
     t_act = str(cfg["topic_actuator"])
     t_health = str(cfg["topic_health"])
 
-    client = _create_mqtt_client("greenhouseguard-telegram-bot")
+    client = _create_mqtt_client("lumen-telegram-bot")
     if username:
         client.username_pw_set(username, password)
     if use_tls:
@@ -156,7 +240,7 @@ def start_mqtt_listener(state: GreenhouseState, token: str) -> mqtt.Client:
         with state.lock:
             state.mqtt_connected = (rc == 0)
         if rc == 0:
-            logger.info("Telegram bot connected to MQTT %s:%s", broker, port)
+            logger.info("Lumen Telegram bot connected to MQTT %s:%s", broker, port)
             c.subscribe([(t_sensors, 1), (t_pred, 1), (t_act, 1), (t_health, 1)])
         else:
             logger.error("MQTT connect failed rc=%s", rc)
@@ -193,16 +277,16 @@ def start_mqtt_listener(state: GreenhouseState, token: str) -> mqtt.Client:
                     if changed or cooled:
                         state.last_alert_label = label
                         state.last_alert_at = now
+                        icon, desc = FRIENDLY_STATUS.get(label, ("⚠️", label))
                         alert_targets = list(state.alert_chats)
                         alert_text = (
-                            f"⚠️ *Peringatan GreenhouseGuard: {label}*\n"
-                            f"Ventilasi: `{payload.get('ventilation', '-')}` | "
-                            f"Pompa: `{payload.get('pump', '-')}`\n"
-                            "Ketik /status untuk detail lengkap."
+                            f"{icon} *Peringatan Lumen: {desc}*\n"
+                            f"• Ventilasi: `{payload.get('ventilation', '-')}`\n"
+                            f"• Pompa Air: `{payload.get('pump', '-')}`"
                         )
 
         for chat_id in alert_targets:
-            send_telegram_message(token, chat_id, alert_text)
+            send_telegram_message(token, chat_id, alert_text, reply_markup=main_menu_keyboard())
 
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
@@ -218,45 +302,52 @@ def handle_user_message(
     cmd = text.strip()
     lower = cmd.lower()
 
-    if lower.startswith("/start") or lower.startswith("/help"):
+    if lower.startswith("/start") or lower.startswith("/help") or cmd == "cmd_start":
         help_msg = (
-            "🌱 *Selamat datang di Bot GreenhouseGuard!*\n\n"
-            "Perintah yang tersedia:\n"
-            "• /status — Cek suhu, kelembapan, tanah, cahaya, prediksi AI & aktuator\n"
-            "• /alert_on — Aktifkan notifikasi otomatis saat tanaman stres\n"
-            "• /alert_off — Matikan notifikasi otomatis\n"
-            "• Ketik pertanyaan apa saja (mis. _\"Apakah suhu sekarang aman?\"_) "
-            "untuk bertanya langsung ke Gemini AI."
+            "🌿 *Halo! Saya Lumen, asisten rumah kaca pintar Anda.*\n\n"
+            "Pilih tombol di bawah untuk memantau kondisi tanaman, mengaktifkan peringatan otomatis, "
+            "atau langsung ketik pertanyaan apa saja tentang tanaman Anda!"
         )
-        send_telegram_message(token, chat_id, help_msg)
+        send_telegram_message(token, chat_id, help_msg, reply_markup=main_menu_keyboard())
         return
 
-    if lower.startswith("/status") or lower.startswith("/kondisi"):
-        send_telegram_message(token, chat_id, state.format_status_message())
+    if lower.startswith("/status") or lower.startswith("/kondisi") or cmd == "cmd_status":
+        send_telegram_message(
+            token, chat_id, state.format_status_message(), reply_markup=main_menu_keyboard()
+        )
         return
 
-    if lower.startswith("/alert_on"):
+    if lower.startswith("/alert_on") or cmd == "cmd_alert_on":
         with state.lock:
             state.alert_chats.add(chat_id)
         send_telegram_message(
             token,
             chat_id,
-            "🔔 Notifikasi otomatis *AKTIF*. Kamu akan diberi tahu jika terdeteksi stres atau mode aman.",
+            "🔔 *Notifikasi Otomatis Aktif*\nLumen akan langsung mengabari Anda jika tanaman mengalami stres panas, kekeringan, atau gangguan sistem.",
+            reply_markup=main_menu_keyboard(),
         )
         return
 
-    if lower.startswith("/alert_off"):
+    if lower.startswith("/alert_off") or cmd == "cmd_alert_off":
         with state.lock:
             state.alert_chats.discard(chat_id)
-        send_telegram_message(token, chat_id, "🔕 Notifikasi otomatis *DIMATIKAN*.")
+        send_telegram_message(
+            token,
+            chat_id,
+            "🔕 *Notifikasi Otomatis Dimatikan*\nAnda tetap bisa mengecek kondisi kapan saja lewat tombol di bawah.",
+            reply_markup=main_menu_keyboard(),
+        )
         return
 
-    # Free-text question -> Gemini AI with live greenhouse context
+    if cmd == "cmd_advice":
+        cmd = "Berikan ringkasan kondisi rumah kaca saat ini dan saran perawatan terbaik dalam 3 kalimat."
+
     if not gemini_key:
         send_telegram_message(
             token,
             chat_id,
-            "Gemini API Key belum diset di server bot. Gunakan /status untuk melihat data sensor.",
+            "GEMINI_API_KEY belum diset di server. Tekan *Cek Kondisi Sekarang* untuk melihat data sensor.",
+            reply_markup=main_menu_keyboard(),
         )
         return
 
@@ -269,10 +360,34 @@ def handle_user_message(
 
     try:
         answer = ask_gemini_text(cmd, ctx, api_key=gemini_key)
-        send_telegram_message(token, chat_id, answer, parse_mode=None)
+        send_telegram_message(
+            token, chat_id, f"🌿 *Lumen AI:*\n\n{answer}", parse_mode=None, reply_markup=main_menu_keyboard()
+        )
     except Exception as exc:
         logger.warning("Gemini error: %s", exc)
-        send_telegram_message(token, chat_id, f"Gagal menghubungi Gemini AI: {exc}", parse_mode=None)
+        send_telegram_message(token, chat_id, f"Gagal menghubungi Lumen AI: {exc}", parse_mode=None)
+
+
+def process_telegram_update(
+    token: str, update: dict[str, Any], state: GreenhouseState, gemini_key: str
+) -> None:
+    """Process either a text message or an inline button callback_query."""
+    if "callback_query" in update:
+        cb = update["callback_query"]
+        cb_id = cb.get("id")
+        data = cb.get("data", "")
+        chat_id = (cb.get("message") or {}).get("chat", {}).get("id")
+        if cb_id:
+            answer_callback_query(token, cb_id)
+        if chat_id and data:
+            handle_user_message(token, int(chat_id), data, state, gemini_key)
+        return
+
+    msg = update.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    text = msg.get("text")
+    if chat_id and text:
+        handle_user_message(token, int(chat_id), text, state, gemini_key)
 
 
 def main() -> None:
@@ -289,7 +404,7 @@ def main() -> None:
     state = GreenhouseState()
     mqtt_client = start_mqtt_listener(state, token)
 
-    logger.info("GreenhouseGuard Telegram Bot is polling...")
+    logger.info("Lumen Telegram Bot is polling...")
     offset = 0
     base_url = f"https://api.telegram.org/bot{token}/getUpdates"
 
@@ -304,17 +419,12 @@ def main() -> None:
                 data = resp.json()
                 for update in data.get("result", []):
                     offset = update["update_id"] + 1
-                    msg = update.get("message") or {}
-                    chat = msg.get("chat") or {}
-                    chat_id = chat.get("id")
-                    text = msg.get("text")
-                    if chat_id and text:
-                        handle_user_message(token, int(chat_id), text, state, gemini_key)
+                    process_telegram_update(token, update, state, gemini_key)
             except requests.RequestException as exc:
                 logger.warning("Telegram polling error: %s", exc)
                 time.sleep(3)
     except KeyboardInterrupt:
-        logger.info("Stopping Telegram bot...")
+        logger.info("Stopping Lumen Telegram bot...")
     finally:
         mqtt_client.loop_stop()
         mqtt_client.disconnect()
