@@ -44,7 +44,13 @@ from backend.llm_assistant import (
     synthesize_speech_mp3,
 )
 from backend.inference import ACTUATOR_RESPONSE_MAP, GreenhousePredictor
+from backend.mqtt_bridge import BridgeConfig, GreenhouseMQTTBridge
 from backend.mqtt_config import load_mqtt_config
+from backend.telegram_bot import (
+    GreenhouseState as TelegramState,
+    handle_user_message as tg_handle_message,
+    start_mqtt_listener as tg_start_mqtt,
+)
 
 _MQTT_DEFAULTS = load_mqtt_config()
 
@@ -827,6 +833,73 @@ def _get_cached_predictor() -> GreenhousePredictor | None:
 
 
 @st.cache_resource
+def start_embedded_backend_services() -> dict[str, str]:
+    """Start Random Forest MQTT bridge & optional Telegram bot once per server process."""
+    status = {"bridge": "disabled", "telegram": "disabled"}
+    enabled = _get_secret_or_env("ENABLE_EMBEDDED_SERVICES", "true").lower() in {"1", "true", "yes"}
+    if not enabled:
+        return status
+
+    cfg = BridgeConfig(
+        broker=DEFAULT_BROKER,
+        port=DEFAULT_PORT,
+        username=DEFAULT_USERNAME or None,
+        password=DEFAULT_PASSWORD or None,
+        use_tls=DEFAULT_USE_TLS,
+        client_id=f"greenhouseguard-cloud-bridge-{int(time.time()) % 10000}",
+        topic_sensors=TOPIC_SENSORS,
+        topic_prediction=TOPIC_PREDICTION,
+        topic_actuator=TOPIC_ACTUATOR,
+        topic_health=TOPIC_HEALTH,
+    )
+
+    def _bridge_worker() -> None:
+        while True:
+            try:
+                bridge = GreenhouseMQTTBridge(config=cfg)
+                bridge.run()
+            except Exception:
+                time.sleep(5)
+
+    threading.Thread(target=_bridge_worker, daemon=True, name="embedded-rf-bridge").start()
+    status["bridge"] = "running"
+
+    tg_token = _get_secret_or_env("TELEGRAM_BOT_TOKEN", "").strip()
+    gemini_key = _get_secret_or_env("GEMINI_API_KEY", "").strip()
+    if tg_token:
+        import requests as _requests
+
+        def _telegram_worker() -> None:
+            tg_state = TelegramState()
+            tg_start_mqtt(tg_state, tg_token)
+            offset = 0
+            base_url = f"https://api.telegram.org/bot{tg_token}/getUpdates"
+            while True:
+                try:
+                    resp = _requests.get(
+                        base_url,
+                        params={"timeout": 25, "offset": offset},
+                        timeout=30,
+                    )
+                    data = resp.json()
+                    for update in data.get("result", []):
+                        offset = update["update_id"] + 1
+                        msg = update.get("message") or {}
+                        chat = msg.get("chat") or {}
+                        chat_id = chat.get("id")
+                        text = msg.get("text")
+                        if chat_id and text:
+                            tg_handle_message(tg_token, int(chat_id), text, tg_state, gemini_key)
+                except Exception:
+                    time.sleep(5)
+
+        threading.Thread(target=_telegram_worker, daemon=True, name="embedded-telegram-bot").start()
+        status["telegram"] = "running"
+
+    return status
+
+
+@st.cache_resource
 def get_mqtt_worker(
     broker: str,
     port: int,
@@ -1336,6 +1409,7 @@ def render_ai_assistant(
 def main() -> None:
     inject_pwa_support()
     inject_custom_css()
+    start_embedded_backend_services()
 
     role = st.session_state.get("auth_role")
     display_name = st.session_state.get("auth_name", "Guest")
